@@ -3,6 +3,7 @@ name: Release APK
 # Автопубликация релиза: push тега v2.18.1 (или Run workflow) → тесты → подписанный APK →
 # GitHub Release с ассетом nova-<версия>-release.apk. Приложение проверяет именно этот релиз
 # (GET /repos/{repo}/releases/latest) и ставит APK поверх себя.
+# Там же публикуется установщик для Windows: nova-<версия>-windows-x64.msi.
 on:
   push:
     tags: ["v*"]
@@ -150,3 +151,79 @@ jobs:
 
             Установка: скачайте APK ниже или дождитесь предложения обновиться в самом приложении
             («Настройки → О приложении → Проверить обновления»).
+
+            Компьютерная версия для Windows: установщик `nova-${{ steps.v.outputs.version }}-windows-x64.msi`
+            в ассетах этого же релиза.
+
+  # Компьютерная версия: jpackage собирает MSI только на Windows, поэтому отдельная задача после APK.
+  windows:
+    name: Windows client (MSI)
+    needs: apk
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve version
+        id: v
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="$(sed -nE 's/^val APP_VERSION = "([^"]+)".*/\1/p' app/build.gradle.kts | head -1)"
+          fi
+          case "$VERSION" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::Не удалось разобрать версию '$VERSION'"; exit 1 ;;
+          esac
+          echo "Версия: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # Модель распознавания и русский «Голос Нова» вшиваются в установщик: работают сразу, без скачивания.
+      - name: Speech model and voice for Windows
+        run: ./scripts/prepare-desktop-resources.ps1
+
+      # jpackage собирает MSI через WiX 3: он уже есть на образе, ставим только если вдруг нет.
+      - name: WiX 3
+        run: |
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) { choco install wixtoolset --no-progress -y }
+          Add-Content $env:GITHUB_PATH "C:\Program Files (x86)\WiX Toolset v3.14\bin"
+
+      - name: Windows client tests
+        run: ./gradlew --no-daemon "-Pnova.skipAndroid=true" :desktop:test
+
+      # Версия установщика — версия релиза, иначе MSI не поставится поверх прошлой сборки.
+      - name: Build Windows installer
+        run: ./gradlew --no-daemon "-Pnova.skipAndroid=true" "-Pnova.desktopVersion=${{ steps.v.outputs.version }}" :desktop:packageMsi
+
+      - name: Installer logs
+        if: failure()
+        shell: bash
+        run: cat desktop/build/compose/logs/packageMsi/*.txt || true
+
+      - name: Package asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/windows
+          MSI="$(ls desktop/build/compose/binaries/main/msi/*.msi | head -1)"
+          cp "$MSI" "dist/windows/nova-${{ steps.v.outputs.version }}-windows-x64.msi"
+          ls -la dist/windows
+
+      # Релиз уже создан задачей apk: установщик просто дописывается в ассеты.
+      - name: Attach installer to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: gh release upload "v${{ steps.v.outputs.version }}" dist/windows/*.msi --clobber
