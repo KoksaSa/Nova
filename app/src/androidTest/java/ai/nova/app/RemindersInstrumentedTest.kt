@@ -52,7 +52,7 @@ class RemindersInstrumentedTest {
 
     /** Тест не должен оставлять включённую озвучку или подмену синтезатора следующим проверкам. */
     @After
-    fun tearDown() = runBlocking {
+    fun tearDown(): Unit = runBlocking {
         ReminderReceiver.speakOverride = null
         val c = container
         c.awaitReady()
