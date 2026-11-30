@@ -27,6 +27,9 @@ import ai.nova.core.skills.SkillHost
 import ai.nova.core.skills.Skills
 import ai.nova.core.util.Logger
 import ai.nova.core.util.SystemTimeSource
+import ai.nova.desktop.llm.LocalLlm
+import ai.nova.desktop.llm.LocalModel
+import ai.nova.desktop.llm.LocalModels
 import ai.nova.desktop.voice.VoiceController
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import io.ktor.client.HttpClient
@@ -39,6 +42,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Properties
 
@@ -66,6 +70,12 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         install(HttpTimeout) { requestTimeoutMillis = 60_000; connectTimeoutMillis = 15_000 }
         expectSuccess = false
     }
+
+    /**
+     * Локальная модель на компьютере: llama.cpp и GGUF-файл в папке данных.
+     * Сервер поднимается только когда модель включена в настройках.
+     */
+    val llm = LocalLlm(File(dataDir, "llm"))
 
     val search = SearchService(store.notes, store.tasks, store.reminders, store.memories, store.embeddings) { null }
     private val resolver = TargetResolver(search, store.notes, store.tasks, store.reminders, store.memories)
@@ -107,6 +117,8 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
 
     /** Провайдер по текущим настройкам; null — AI выключен или не настроен. */
     private fun aiProvider(): AIProvider? {
+        // Локальная модель в приоритете: она работает без интернета, ключей и ничего не отправляет наружу.
+        llm.provider()?.let { return it }
         val s = settings.value
         if (!s.aiEnabled) return null
         val cfg = aiConfig(s)
@@ -116,7 +128,7 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         return AIProviderFactory.createChain(http, listOf(cfg)).also { cached = key to it }
     }
 
-    val aiReady: Boolean get() = settings.value.aiEnabled && aiConfig().isComplete
+    val aiReady: Boolean get() = llm.ready || (settings.value.aiEnabled && aiConfig().isComplete)
 
     /** «Проверить подключение»: короткий запрос к модели. null — всё хорошо, иначе понятная причина. */
     suspend fun testAi(cfg: AIConfig): String? = try {
@@ -145,6 +157,7 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         skills = Skills(skillHost, http, time),
         habits = Habits(store.habits, time),
         onPersona = { p -> settings.update { it.copy(persona = p.wire) } },
+        localChat = llm.chat,
         expensesBetween = { a, b -> store.expenses.between(a, b) },
         agent = agentCore,
         cooking = store.cooking,
@@ -154,6 +167,32 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         },
     )
 
+
+    // --- Локальная модель ---------------------------------------------------------
+
+    /**
+     * Включить локальную модель: скачать llama.cpp и файл модели (если нужно) и запустить сервер.
+     * Прогресс виден в настройках — [LocalLlm.state].
+     */
+    fun enableLocalModel(model: LocalModel) {
+        settings.update { it.copy(aiEnabled = true, localModelId = model.id, localModelOn = true) }
+        scope.launch { llm.start(model) }
+    }
+
+    /** Скачать модель заранее, не включая её. */
+    fun downloadLocalModel(model: LocalModel) {
+        settings.update { it.copy(localModelId = model.id) }
+        scope.launch { llm.download(model) }
+    }
+
+    /** Удалить файл модели с диска. */
+    fun deleteLocalModel(model: LocalModel) = llm.delete(model)
+
+    /** Выключить локальную модель и вернуть память системе. */
+    fun disableLocalModel() {
+        settings.update { it.copy(localModelOn = false) }
+        llm.stop()
+    }
 
     fun assistantSettings(): AssistantSettings = settings.value.let {
         AssistantSettings(
@@ -229,8 +268,15 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
 
     val updates = UpdateChecker(http)
 
+    init {
+        // Модель была включена в прошлый раз — поднимаем её в фоне, не задерживая окно.
+        val s = settings.value
+        if (s.localModelOn) scope.launch { llm.start(LocalModels.byId(s.localModelId)) }
+    }
+
     /** Выход из программы: остановить голос и фоновые задачи, закрыть сеть и базу. */
     fun close() {
+        runCatching { llm.close() }
         runCatching { voice.shutdown() }
         runCatching { settings.flush() }
         scope.cancel()

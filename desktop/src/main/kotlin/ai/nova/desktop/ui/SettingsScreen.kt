@@ -76,6 +76,8 @@ import ai.nova.desktop.Autostart
 import ai.nova.desktop.DesktopContainer
 import ai.nova.desktop.DesktopSettings
 import ai.nova.desktop.UpdateChecker
+import ai.nova.desktop.llm.LocalLlm
+import ai.nova.desktop.llm.LocalModels
 import ai.nova.desktop.voice.NovaVoice
 import ai.nova.desktop.voice.SpeechOutput
 import kotlinx.coroutines.Dispatchers
@@ -126,7 +128,10 @@ fun SettingsScreen(c: DesktopContainer, initial: SettingsSection = SettingsSecti
                 when (section) {
                     SettingsSection.PROFILE -> item { ProfileSection(c, s) }
                     SettingsSection.VOICE -> item { VoiceSection(c, s) }
-                    SettingsSection.AI -> item { AiSection(c, s) }
+                    SettingsSection.AI -> {
+                        item { AiSection(c, s) }
+                        item { LocalAiSection(c, s) }
+                    }
                     SettingsSection.REMINDERS -> item { RemindersSection(c, s) }
                     SettingsSection.ROUTINES -> item { RoutinesSection(c, s) }
                     SettingsSection.APPEARANCE -> item { AppearanceSection(c, s) }
@@ -712,6 +717,117 @@ private fun AiSection(c: DesktopContainer, s: ai.nova.desktop.DesktopSettings.Va
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 14.dp),
         )
     }
+}
+
+/**
+ * Локальная модель: своя нейросеть на компьютере, как на телефоне. Без ключей и без интернета —
+ * первый раз скачивается сборка llama.cpp и файл модели (0,8–1,9 ГБ), дальше всё работает офлайн.
+ */
+@Composable
+private fun LocalAiSection(c: DesktopContainer, s: ai.nova.desktop.DesktopSettings.Values) {
+    val p = palette
+    val state by c.llm.state.collectAsState()
+    val selected = LocalModels.byId(s.localModelId)
+    val unsupported = c.llm.unsupported()
+    val downloaded = c.llm.modelDownloaded(selected)
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Локальная модель", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Своя нейросеть на этом компьютере: отвечает без интернета и без ключей, ничего не отправляет наружу.",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            ToggleSwitch(s.localModelOn && unsupported == null) { on ->
+                if (on) c.enableLocalModel(selected) else c.disableLocalModel()
+            }
+        }
+        Divider(Modifier.padding(vertical = 16.dp))
+        Text("Модель", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(bottom = 6.dp))
+        Dropdown(
+            LocalModels.ALL.map { it.id to "${it.title} · ${it.sizeText}" }, selected.id,
+            { id ->
+                val m = LocalModels.byId(id)
+                c.settings.update { it.copy(localModelId = id) }
+                // Переключили на другую модель, пока включена — перезапускаем сервер с ней.
+                if (s.localModelOn) c.enableLocalModel(m)
+            },
+        )
+        Text(
+            "${selected.about} Нужно ${selected.ramText} и ${selected.sizeText} на диске.",
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp),
+        )
+
+        if (unsupported != null) {
+            Text(unsupported, style = MaterialTheme.typography.bodySmall.copy(color = p.danger), modifier = Modifier.padding(top = 14.dp))
+            return@Panel
+        }
+
+        when (val st = state) {
+            is LocalLlm.State.Working -> {
+                Text(st.title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 16.dp))
+                if (st.total > 0) {
+                    val fraction = (st.done.toFloat() / st.total).coerceIn(0f, 1f)
+                    Box(
+                        Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(p.surfaceHover),
+                    ) {
+                        Box(Modifier.fillMaxWidth(fraction).clip(RoundedCornerShape(4.dp)).background(p.accent).padding(vertical = 3.dp))
+                    }
+                    Text(
+                        "${(fraction * 100).toInt()}% · ${mb(st.done)} из ${mb(st.total)}",
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp),
+                    )
+                } else {
+                    Text("Это может занять пару минут.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+
+            is LocalLlm.State.Ready -> Row(
+                Modifier.padding(top = 14.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.success.copy(alpha = 0.1f)).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.CheckCircle, null, tint = p.success, modifier = Modifier.size(18.dp))
+                Text(
+                    "${st.model.title} работает. Нова отвечает без интернета и не отправляет данные наружу.",
+                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 10.dp),
+                )
+            }
+
+            is LocalLlm.State.Failed -> Row(
+                Modifier.padding(top = 14.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.danger.copy(alpha = 0.1f)).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.ErrorOutline, null, tint = p.danger, modifier = Modifier.size(18.dp))
+                Text(st.message, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 10.dp))
+            }
+
+            LocalLlm.State.Off -> Unit
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 18.dp)) {
+            if (!downloaded) {
+                GhostButton("Скачать заранее", { c.downloadLocalModel(selected) }, icon = Icons.Rounded.Download)
+            } else {
+                GhostButton("Удалить с диска", { c.deleteLocalModel(selected) }, danger = true)
+            }
+            Text(
+                if (downloaded) "Файл модели уже скачан." else "При включении модель скачается сама — заранее скачивать не обязательно.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Text(
+            "Модель хранится в папке данных Нова рядом с базой. Здесь же лежит llama.cpp — сервер, который её запускает: " +
+                "ставится из готового архива, компилятор не нужен.",
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 14.dp),
+        )
+    }
+}
+
+/** «806 МБ» — размер для строки прогресса. */
+private fun mb(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> "%.1f ГБ".format(java.util.Locale.US, bytes / 1024.0 / 1024 / 1024)
+    else -> "%.0f МБ".format(java.util.Locale.US, bytes / 1024.0 / 1024)
 }
 
 @Composable

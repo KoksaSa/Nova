@@ -200,6 +200,12 @@ class SkillsTest {
             "давай поиграем" to { it is SkillCommand.StartGame && it.game == null },
             "расскажи сказку" to { it is SkillCommand.Tale && it.request.about == null },
             "расскажи сказку про колобка" to { it is SkillCommand.Tale && it.request.about == "колобка" },
+            // Определение перед «сказкой» не мешает: просьбу разбираем, «длинную» запоминаем.
+            "расскажи длинную сказку про кота" to { it is SkillCommand.Tale && it.request.about == "кота" && it.request.long },
+            "сказку про кота" to { it is SkillCommand.Tale && it.request.about == "кота" && !it.request.long },
+            "расскажи сказку про кота" to { it is SkillCommand.Tale && it.request.about == "кота" },
+            "расскажи мне короткую сказку на ночь" to { it is SkillCommand.Tale && it.request.about == null },
+            "расскажи сказку на ночь про кота" to { it is SkillCommand.Tale && it.request.about == "кота" },
             "новости спорта" to { it is SkillCommand.News && it.topic == NewsTopic.SPORT },
             // Конкретика: тема своими словами важнее выбора в настройках.
             "новости про недвижимость" to { it is SkillCommand.News && it.about == "недвижимость" && it.topic == null },
@@ -525,6 +531,21 @@ class SkillsTest {
             ai.nova.core.voice.SpeechText.declineUnits("+12°, −3°, ветер 4 м/с, 70%"))
         assertEquals("паста", ai.nova.core.assistant.DevicePhrases.timerLabel("на пасту 8 минут"))
         assertEquals("", ai.nova.core.assistant.DevicePhrases.timerLabel("на 5 минут"))
+    }
+
+    @Test fun taleAboutCatAndNoSilentSubstitution() = runTest {
+        val e = env()
+        // Кот в сборнике есть — «сказку про кота» не подменяем случайной.
+        val cat = e.engine.handle("расскажи сказку про кота")
+        assertTrue(cat.text.startsWith("«Кот и лиса»."), cat.text)
+        // Героя нет и облачного AI нет: честно говорим и перечисляем, что есть.
+        val none = e.engine.handle("расскажи сказку про бегемота")
+        assertTrue(none.text.contains("Сказки про бегемота у меня нет"), none.text)
+        assertTrue(none.text.contains("Колобок"), none.text)
+        // Про длинную сказку понятно: отдаём пересказ и предупреждаем, что он короткий.
+        val long = e.engine.handle("расскажи длинную сказку про кота")
+        assertTrue(long.text.startsWith("«Кот и лиса»."), long.text)
+        assertTrue(long.text.contains("подлиннее"), long.text)
     }
 
     // ------------------------------------------------------------------ Аудит 2.0.1: ложные срабатывания и защита

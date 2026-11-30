@@ -1101,24 +1101,38 @@ class Skills(
     // ------------------------------------------------------------------ Сказки
 
     private suspend fun tale(r: Tales.Request, cfg: AssistantSettings, ai: SkillAi?): SkillOutcome {
-        if (r.invent || (r.about != null && Tales.find(r.about) == null)) {
-            val about = r.about ?: "доброго котёнка"
-            val out = ai?.invoke(
-                "Ты добрая рассказчица сказок для детей. Сочини короткую добрую сказку на русском (150–250 слов) без страшных сцен, с хорошим концом. " +
-                    "Только текст сказки, начни с названия в кавычках. ${cfg.persona.personality.skillStyle}",
-                "Сказка про $about.", 900,
-            )
+        val about = r.about
+        val known = Tales.find(about)
+        // «придумай сказку» и «сказку про кого-то, кого нет в сборнике» — сочиняем с AI.
+        if (r.invent || (about != null && known == null)) {
+            val subject = about ?: "доброго котёнка"
+            val out = ai?.invoke(taleSystem(cfg, r.long), "Сказка про $subject.", if (r.long) 1600 else 900)
             if (!out.isNullOrBlank()) return SkillOutcome.Say(out.trim())
-            if (r.invent) {
-                val t = Tales.random(lastTale)
-                lastTale = t.title
-                return SkillOutcome.Say("Придумывать сказки я умею с облачным AI. А пока — «${t.title}». ${t.text}")
-            }
+            // Раньше здесь молча подставлялась случайная сказка: «сказку про кота» превращалось в «Колобка».
+            if (about != null && !r.invent) return SkillOutcome.Say(noTale(about))
+            val t = Tales.random(lastTale)
+            lastTale = t.title
+            return SkillOutcome.Say("Придумывать сказки я умею с облачным AI. А пока — «${t.title}». ${t.text}")
         }
-        val t = Tales.find(r.about) ?: Tales.random(lastTale)
+        // Просили подлиннее — с облачным AI расскажем развёрнуто, без него честно предупредим.
+        if (r.long) {
+            val out = ai?.invoke(taleSystem(cfg, true), if (about != null) "Сказка про $about." else "Сказка.", 1600)
+            if (!out.isNullOrBlank()) return SkillOutcome.Say(out.trim())
+        }
+        val t = known ?: Tales.random(lastTale)
         lastTale = t.title
-        return SkillOutcome.Say("«${t.title}». ${t.text}")
+        val longNote = if (r.long) "\n\nЭто короткий пересказ. Сказку подлиннее расскажу, когда подключите облачный AI." else ""
+        return SkillOutcome.Say("«${t.title}». ${t.text}$longNote")
     }
+
+    private fun taleSystem(cfg: AssistantSettings, long: Boolean): String =
+        "Ты добрая рассказчица сказок для детей. Сочини ${if (long) "сказку подлиннее (250–400 слов)" else "короткую добрую сказку"} на русском " +
+            "без страшных сцен, с хорошим концом. Только текст сказки, начни с названия в кавычках. ${cfg.persona.personality.skillStyle}"
+
+    /** Сказки про такого героя нет, а придумывать без AI нечем: говорим прямо и предлагаем, что есть. */
+    private fun noTale(about: String): String =
+        "Сказки про $about у меня нет: такую я придумаю, когда подключите облачный AI. " +
+            "А из народных знаю: ${Tales.ALL.joinToString(", ") { it.title }}. Рассказать одну из них?"
 
     /** Адрес, координаты и время вопроса «где я». */
     private data class HelpPlace(val address: String, val coords: String, val at: java.time.Instant)

@@ -64,7 +64,8 @@ fun main(args: Array<String>) {
         instance.release()
         exitProcess(1)
     }
-    Runtime.getRuntime().addShutdownHook(Thread { runCatching { c.settings.flush() } })
+    // Обычный выход идёт через close(); хук — страховка для kill/Ctrl-C: llama-server не должен остаться сиротой.
+    Runtime.getRuntime().addShutdownHook(Thread { runCatching { c.settings.flush(); c.llm.close() } })
     Autostart.refresh()
     // Напоминания приходят, только пока Нова запущена: при первом запуске включаем автозапуск (выключается в настройках).
     if (Autostart.supported && !c.settings.value.autostartOffered) {

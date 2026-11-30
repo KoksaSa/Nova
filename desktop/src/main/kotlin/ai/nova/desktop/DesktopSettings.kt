@@ -26,6 +26,9 @@ class DesktopSettings(private val file: File) {
         val aiProvider: String = "openai",
         val aiModel: String = "",
         val aiEndpoint: String = "",
+        /** Локальная модель на этом компьютере: id выбранной и включена ли она. */
+        val localModelId: String = "",
+        val localModelOn: Boolean = false,
         // --- Голос
         val voiceReplies: Boolean = true,
         /** Скорость речи Windows: −10…10. */
@@ -95,6 +98,8 @@ class DesktopSettings(private val file: File) {
             p["aiProvider"] = v.aiProvider
             p["aiModel"] = v.aiModel
             p["aiEndpoint"] = v.aiEndpoint
+            p["localModelId"] = v.localModelId
+            p["localModelOn"] = v.localModelOn.toString()
             p["voiceReplies"] = v.voiceReplies.toString()
             p["speechRate"] = v.speechRate.toString()
             p["voiceName"] = v.voiceName
@@ -135,6 +140,8 @@ class DesktopSettings(private val file: File) {
             aiProvider = p.getProperty("aiProvider") ?: d.aiProvider,
             aiModel = p.getProperty("aiModel").orEmpty(),
             aiEndpoint = p.getProperty("aiEndpoint").orEmpty(),
+            localModelId = p.getProperty("localModelId").orEmpty(),
+            localModelOn = p.getProperty("localModelOn")?.toBooleanStrictOrNull() ?: d.localModelOn,
             voiceReplies = p.getProperty("voiceReplies")?.toBooleanStrictOrNull() ?: d.voiceReplies,
             speechRate = p.getProperty("speechRate")?.toIntOrNull()?.coerceIn(-10, 10) ?: 0,
             voiceName = p.getProperty("voiceName").orEmpty(),
