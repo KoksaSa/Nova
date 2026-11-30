@@ -110,10 +110,20 @@ object Notifications {
         (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
             NotificationManagerCompat.from(context).areNotificationsEnabled()
 
+    /**
+     * Выключенные в настройках Нова уведомления: траты из пушей банков, сводки, результаты и служебные сообщения.
+     * Напоминания, будильники, таймеры и «Нова слушает» не трогаем — без них приложение не работает.
+     */
+    @Volatile var infoEnabled: Boolean = true
+
+    /** Канал, который замолкает вместе с настройкой «Уведомления Нова». */
+    private val INFO_CHANNELS = setOf(CHANNEL_RESULTS, CHANNEL_BANK, CHANNEL_SYSTEM)
+
     fun notifySafely(context: Context, id: Int, notification: Notification) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
+        if (!infoEnabled && notification.channelId in INFO_CHANNELS) return
         try {
             NotificationManagerCompat.from(context).notify(id, notification)
         } catch (_: SecurityException) {

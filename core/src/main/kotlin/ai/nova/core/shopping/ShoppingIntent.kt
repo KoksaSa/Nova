@@ -59,7 +59,9 @@ object ShoppingIntent {
         ),
         ShoppingCategory.KIDS to listOf(
             "подгузник", "игрушк", "коляск", "детск", "конструктор", "пазл", "бутылочк", "соск",
-            "развивающ", "настольн игр", "кукл", "машинк", "самокат детск",
+            "развивающ", "re:\\bнастольн\\w*\\s+(?:игр|теннис)", "настольн игр", "кукл", "машинк", "самокат детск",
+            // Коллекционные и настольные фигурки: «купи фигурки вархаммер» — товар, а не задача.
+            "фигурк", "статуэтк", "вархаммер", "warhammer",
         ),
         ShoppingCategory.BEAUTY to listOf(
             "крем", "шампун", "гель", "духи", "помад", "тушь", "косметик", "мыло", "дезодорант", "паста",
@@ -121,8 +123,8 @@ object ShoppingIntent {
     /** Служебные слова просьбы: в поисковый запрос они не идут. */
     private val FILLER = Rx.of(
         """^(?:ну\s+)?(?:нова|эй,?\s*нова)?,?\s*""" +
-            """(?:хочу|хотел(?:а)?|нужно|надо|нужен|нужна|нужны|мне|себе|пожалуйста|давай|помоги)\b|""" +
-            """^(?:найди|поищи|посмотри|подбери|подбери-ка|выбери|закажи|купи)\b""",
+            """(?:хочу|хотел(?:а)?|ищу|искать|нужно|надо|нужен|нужна|нужны|мне|себе|пожалуйста|давай|помоги)\b|""" +
+            """^(?:найди|найти|поищи|поискать|посмотри|подбери|подбери-ка|выбери|закажи|купи|ещё|еще)\b""",
     )
 
     private val PRICE = Rx.of("""(?:до|не\s+дороже|максимум|бюджет|в\s+пределах|за)\s*(\d[\d\s]*(?:[.,]\d+)?)\s*(тыс(?:яч\w*)?|к|тыща\w*|млн\w*|руб\w*|₽)?""")
@@ -132,6 +134,33 @@ object ShoppingIntent {
     private val SIZE_AFTER = Rx.of("""(\d{2,3})(?:[.,]5)?\s*(?:-?й\s*)?(?:размер\w*)""")
     /** Буквенный размер одежды: «xxl», «m», «2xl» — это размер, а не бренд. */
     private val LETTER_SIZE = Rx.of("""(?:^|[^\p{L}\p{N}])((?:[2-5]?x{0,3}[sml])|(?:[2-5]xl))(?:[^\p{L}\p{N}]|$)""")
+
+    /** Количественные числительные, которые могут стоять перед словом «размер». */
+    private val CARDINALS = setOf(
+        "ноль", "один", "одна", "два", "две", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять",
+        "десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать", "пятнадцать", "шестнадцать",
+        "семнадцать", "восемнадцать", "девятнадцать", "двадцать", "тридцать", "сорок", "пятьдесят",
+        "шестьдесят", "семьдесят", "сто",
+    )
+
+    private fun isNumberWord(word: String): Boolean {
+        val w = RuTokenizer.normalize(word)
+        return w.all { it.isDigit() } || w in CARDINALS || w in ORDINALS
+    }
+
+    /**
+     * «толстовку пятьдесят шестого размера» → «толстовку»: размер словами не часть названия товара.
+     * Убираем только числительные перед словом «размер», иначе пострадало бы название.
+     */
+    private fun stripWordSize(text: String): String {
+        val words = text.split(' ').filter { it.isNotEmpty() }
+        val at = words.indexOfFirst { it.startsWith("размер") || it == "р-р" }
+        if (at <= 0) return text
+        var from = at
+        while (from > 0 && at - from < 3 && isNumberWord(words[from - 1])) from--
+        if (from == at) return text
+        return (words.subList(0, from) + words.subList(at + 1, words.size)).joinToString(" ")
+    }
 
     /** Само слово «размер», когда цифры уже убраны отдельным правилом. */
     private val SIZE_WORD = Rx.of("""(?:^|\s)(?:размер\w*|р-р)(?=\s|$)""")
@@ -199,6 +228,8 @@ object ShoppingIntent {
         // На вопрос «какой размер?» отвечают просто числом.
         val bare = t.trim()
         val bareSize = bare.takeIf { Regex("""^\d{2}$|^\d{2}[.,]5$""").matches(it) }?.replace(',', '.')
+            // Ответ на «Какой размер?» бывает словами: «пятьдесят шесть», «шестого».
+            ?: numberFromWords(bare)?.takeIf { it in SIZE_RANGE }?.toString()
         if (bareSize != null && current.category.needsSize && size(t) == null) {
             next = next.copy(size = bareSize)
             changed = true
@@ -222,6 +253,30 @@ object ShoppingIntent {
         return ShoppingCategory.entries.firstOrNull { c ->
             CATEGORY_WORDS[c].orEmpty().any { wordMatches(t, it) }
         }
+    }
+
+    /**
+     * Слово из словаря категорий: «кроссовки», «худи», «отвёртка». Нужно, чтобы отличить название
+     * товара от случайного слова в запросе.
+     */
+    fun isCategoryWord(word: String): Boolean {
+        val w = word.trim()
+        if (w.length < 3) return false
+        return CATEGORY_WORDS.values.any { words ->
+            words.any { entry ->
+                if (entry.startsWith(REGEX_PREFIX)) false
+                else entry.length >= 3 && (entry.contains(w) || w.contains(entry))
+            }
+        }
+    }
+
+    /**
+     * Товар с той же полки: «кроссовки» человек называет, а площадка продаёт «кеды Puma».
+     * Чехол на телефон к одежде не относится — так лишнее отсекается.
+     */
+    fun mentionsCategory(title: String, category: ShoppingCategory): Boolean {
+        val t = RuTokenizer.normalize(title)
+        return CATEGORY_WORDS[category].orEmpty().any { wordMatches(t, it) }
     }
 
     /** Приставка записи-выражения в [CATEGORY_WORDS]. */
@@ -280,8 +335,66 @@ object ShoppingIntent {
         SIZE.find(t)?.let { return it.groupValues[1].uppercase() }
         SIZE_AFTER.find(t)?.let { return it.groupValues[1] }
         LETTER_SIZE.find(t)?.let { return it.groupValues[1].uppercase() }
+        // «толстовку пятьдесят шестого размера», «размер пятьдесят шесть» — размер словами.
+        // Раньше такой размер терялся, и Нова переспрашивала его снова и снова.
+        if (SIZE_WORD_HINT.containsMatchIn(t)) {
+            numberFromWords(t.substringBefore("размер").substringBefore("р-р")).let { before ->
+                if (before != null && before in SIZE_RANGE) return before.toString()
+            }
+            numberFromWords(t.substringAfter("размер").substringAfter("р-р")).let { after ->
+                if (after != null && after in SIZE_RANGE) return after.toString()
+            }
+        }
         return null
     }
+
+    /** Размеры одежды и обуви, которые называют словами: от 14-го до 70-го. */
+    private val SIZE_RANGE = 14..70
+
+    private val SIZE_WORD_HINT = Rx.of("""(?:^|\s)(?:размер\w*|р-р)(?=\s|$)|размер\w*""")
+
+    /**
+     * Число словами: «пятьдесят шесть», «шестого» (порядковое), «56». Нужно и для размера в просьбе,
+     * и для ответа на вопрос «Какой размер нужен?».
+     */
+    internal fun numberFromWords(text: String): Int? {
+        // Порядковые заменяем количественными до объединения: «пятьдесят шестого» → «пятьдесят шесть» → 56.
+        val prepared = RuTokenizer.normalize(text)
+            .split(Regex("""[^\p{L}\p{N}]+"""))
+            .filter { it.isNotEmpty() }
+            .joinToString(" ") { ORDINALS[it] ?: it }
+        return RuTokenizer.tokenize(prepared).firstNotNullOfOrNull { it.number }?.toInt()
+    }
+
+    /** Порядковые числительные в родительном падеже: «пятьдесят шестого» — это 56. */
+    private val ORDINALS = mapOf(
+        "первый" to "один", "первого" to "один", "первая" to "один", "первое" to "один", "первые" to "один",
+        "второй" to "два", "второго" to "два", "вторая" to "два", "второе" to "два", "вторые" to "два",
+        "третий" to "три", "третьего" to "три", "третья" to "три", "третье" to "три", "третьи" to "три",
+        "четвертый" to "четыре", "четвертого" to "четыре", "четвёртый" to "четыре", "четвёртого" to "четыре",
+        "четвертая" to "четыре", "четвёртая" to "четыре", "четвертое" to "четыре",
+        "пятый" to "пять", "пятого" to "пять", "пятая" to "пять", "пятое" to "пять",
+        "шестой" to "шесть", "шестого" to "шесть", "шестая" to "шесть", "шестое" to "шесть", "шестые" to "шесть",
+        "седьмой" to "семь", "седьмого" to "семь", "седьмая" to "семь",
+        "восьмой" to "восемь", "восьмого" to "восемь", "восьмая" to "восемь",
+        "девятый" to "девять", "девятого" to "девять", "девятая" to "девять",
+        "десятый" to "десять", "десятого" to "десять", "десятая" to "десять",
+        "одиннадцатый" to "одиннадцать", "одиннадцатого" to "одиннадцать",
+        "двенадцатый" to "двенадцать", "двенадцатого" to "двенадцать",
+        "тринадцатый" to "тринадцать", "тринадцатого" to "тринадцать",
+        "четырнадцатый" to "четырнадцать", "четырнадцатого" to "четырнадцать",
+        "пятнадцатый" to "пятнадцать", "пятнадцатого" to "пятнадцать",
+        "шестнадцатый" to "шестнадцать", "шестнадцатого" to "шестнадцать",
+        "семнадцатый" to "семнадцать", "семнадцатого" to "семнадцать",
+        "восемнадцатый" to "восемнадцать", "восемнадцатого" to "восемнадцать",
+        "девятнадцатый" to "девятнадцать", "девятнадцатого" to "девятнадцать",
+        "двадцатый" to "двадцать", "двадцатого" to "двадцать",
+        "тридцатый" to "тридцать", "тридцатого" to "тридцать",
+        "сороковой" to "сорок", "сорокового" to "сорок",
+        "пятидесятый" to "пятьдесят", "пятидесятого" to "пятьдесят",
+        "шестидесятый" to "шестьдесят", "шестидесятого" to "шестьдесят",
+        "семидесятый" to "семьдесят", "семидесятого" to "семьдесят",
+    )
 
     fun volume(text: String): String? {
         val t = RuTokenizer.normalize(text)
@@ -331,7 +444,7 @@ object ShoppingIntent {
     fun cleanText(source: String): String {
         var t = RuTokenizer.normalize(source)
         // «найди мне футболку» — служебных слов может быть несколько подряд, убираем их все.
-        repeat(3) { t = FILLER.replace(t, " ") }
+        repeat(4) { t = FILLER.replace(t, " ").trim() }
         t = PRICE.replace(t, " ")
         t = SIZE.replace(t, " ")
         t = SIZE_AFTER.replace(t, " ")
@@ -339,6 +452,11 @@ object ShoppingIntent {
         t = VOLUME.replace(t, " ")
         t = HALF_KILO.replace(t, " ")
         t = t.replace(Regex("""(?:^|\s)(?:на|в)\s+(?:озоне|озон|вайлдберриз\w*|wildberries|вб)(?=\s|$)"""), " ")
+        // «Найди в магазинах фигурки» — «в магазинах» про место поиска, а не про название товара.
+        t = t.replace(Regex("""(?:^|\s)в\s+магазин\p{L}*(?=\s|$)"""), " ")
+        // «толстовку пятьдесят шестого размера»: размер словами — не часть названия товара,
+        // поэтому снимаем его раньше, чем слово «размер».
+        t = stripWordSize(t)
         t = SIZE_WORD.replace(t, " ")
         // «Где купить», «сколько стоят» — вопрос человека, а не часть названия товара.
         t = t.replace(Regex("""(?:^|\s)(?:где\s+(?:купить|заказать|найти)|сколько\s+сто(?:ят|ит|имость)|купить|заказать|приобрести)(?=\s|$)"""), " ")

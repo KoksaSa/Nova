@@ -257,6 +257,13 @@ private fun SettingsRoot(c: AppContainer, open: (SettingsPage) -> Unit) {
                 GroupDivider(inset = 66.dp)
                 SwitchItem("Отвечать голосом", null, s.ttsEnabled, icon = Icons.Rounded.VolumeUp) { v -> scope.launch { c.settings.setTts(v) } }
                 GroupDivider(inset = 66.dp)
+                SwitchItem(
+                    "Уведомления от ${s.assistantName}",
+                    if (s.notificationsEnabled) "Траты из пушей банков, сводки и результаты. Напоминания, будильники и таймеры звонят всегда"
+                    else "Тихо: только напоминания, будильники и таймеры",
+                    s.notificationsEnabled, icon = Icons.Rounded.Notifications,
+                ) { v -> scope.launch { c.settings.setNotifications(v) } }
+                GroupDivider(inset = 66.dp)
                 var autoDial by remember { mutableStateOf(ai.nova.app.device.Dialer.autoDial(context)) }
                 SwitchItem(
                     "Звонить сразу",

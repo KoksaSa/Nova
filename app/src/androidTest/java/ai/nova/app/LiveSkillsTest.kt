@@ -99,6 +99,23 @@ class LiveSkillsTest {
         assertTrue(p("кто такой Гагарин") is SkillCommand.Fact)
         assertTrue(p("включи радио европа плюс") is SkillCommand.RadioPlay)
         assertEquals(null, p("поставь напоминание завтра провести встречу"))
+        // «Фигурки Warhammer» — покупка, а не задача; «в магазинах» — не часть названия товара.
+        val figures = p("купить фигурки warhammer")
+        assertTrue("$figures", figures is SkillCommand.Shopping)
+        assertEquals("фигурки warhammer", (figures as SkillCommand.Shopping).query.text)
+        val inShops = p("найди в магазинах фигурки по вархаммеру")
+        assertTrue("$inShops", inShops is SkillCommand.Shopping)
+        assertEquals("фигурки по вархаммеру", (inShops as SkillCommand.Shopping).query.text)
+        // Размер словами: «пятьдесят шестого» — это 56, а не 50 и без лишнего вопроса.
+        val sizeInWords = p("помоги найти толстовку пятьдесят шестого размера")
+        assertTrue("$sizeInWords", sizeInWords is SkillCommand.Shopping)
+        assertEquals("56", (sizeInWords as SkillCommand.Shopping).query.size)
+        assertEquals("толстовку", sizeInWords.query.text)
+        // Похожие покупки: не задача и не «грань» интернета.
+        for (phrase in listOf("купи конструктор лего", "найди наушники", "где купить коляску", "поищи статуэтку")) {
+            val cmd = p(phrase)
+            assertTrue("$phrase → $cmd", cmd is SkillCommand.Shopping)
+        }
         assertEquals("Будильник на семь часов.", SpeechText.forSpeech("Будильник на 7:00."))
         assertEquals("плюс 12 градусов", SpeechText.declineUnits("+12°"))
         assertEquals("Добавьте двести грамм сахара.", SpeechText.forSpeech("Добавьте 200 г. сахара."))

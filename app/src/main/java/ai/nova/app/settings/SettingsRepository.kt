@@ -133,6 +133,10 @@ data class AppSettings(
     /** Синхронизировать историю чата с облаком (при входе в аккаунт). По умолчанию выключено: заметки и задачи синхронизируются, переписка — нет. */
     val syncChat: Boolean = false,
     val ttsEnabled: Boolean = true,
+    /** Щелчок, когда Нова начинает слушать. По умолчанию тихо: звук сбивал и разговор, и музыку. */
+    val micSound: Boolean = false,
+    /** Уведомления Нова: траты из пушей банков, сводки, результаты. Будильники и напоминания звонят всегда. */
+    val notificationsEnabled: Boolean = true,
     val speechRate: Float = 1.0f,
     /** Высота голоса (1.0 — как задумал синтезатор). */
     val speechPitch: Float = 1.0f,
@@ -247,6 +251,8 @@ class SettingsRepository(context: Context, scope: CoroutineScope) : ProfileSync 
         val embeddings = booleanPreferencesKey("embeddings")
         val syncChat = booleanPreferencesKey("sync_chat")
         val tts = booleanPreferencesKey("tts")
+        val micSound = booleanPreferencesKey("mic_sound")
+        val notifications = booleanPreferencesKey("notifications")
         val rate = floatPreferencesKey("speech_rate")
         val wake = booleanPreferencesKey("wake_word")
         val dialog = booleanPreferencesKey("dialog_mode")
@@ -349,6 +355,8 @@ class SettingsRepository(context: Context, scope: CoroutineScope) : ProfileSync 
             embeddingsEnabled = p[K.embeddings] ?: false,
             syncChat = p[K.syncChat] ?: false,
             ttsEnabled = p[K.tts] ?: true,
+            micSound = p[K.micSound] ?: false,
+            notificationsEnabled = p[K.notifications] ?: true,
             speechRate = p[K.rate] ?: 1.0f,
             speechPitch = p[K.pitch] ?: 1.0f,
             speechVolume = p[K.volume] ?: 1.0f,
@@ -464,6 +472,8 @@ class SettingsRepository(context: Context, scope: CoroutineScope) : ProfileSync 
     suspend fun setEmbeddings(v: Boolean) = store.edit { it[K.embeddings] = v }
     suspend fun setSyncChat(v: Boolean) = store.edit { it[K.syncChat] = v }
     suspend fun setTts(v: Boolean) = store.edit { it[K.tts] = v }
+    suspend fun setMicSound(v: Boolean) = store.edit { it[K.micSound] = v }
+    suspend fun setNotifications(v: Boolean) = store.edit { it[K.notifications] = v }
     suspend fun setSpeechRate(v: Float) = store.edit { it[K.rate] = v.coerceIn(0.5f, 2f) }
     suspend fun setWakeWord(v: Boolean) = store.edit { it[K.wake] = v }
     suspend fun setDialogMode(v: Boolean) = store.edit { it[K.dialog] = v }

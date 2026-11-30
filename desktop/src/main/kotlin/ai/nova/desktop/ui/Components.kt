@@ -77,52 +77,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 
-/** Значок Нова для окна и трея: градиентный круг с «Л». */
+/** Значок Нова для окна и трея: бирюзовый круг с «Н» — тот же акцент, что в интерфейсе. */
 val NovaIcon: ImageVector = ImageVector.Builder("nova", 32.dp, 32.dp, 32f, 32f).apply {
-    path(fill = Brush.linearGradient(listOf(Color(0xFF7C7BFF), Color(0xFFB46BFF)), Offset(0f, 0f), Offset(32f, 32f))) {
+    path(fill = SolidColor(Color(0xFF238F83))) {
         moveTo(16f, 1f); arcTo(15f, 15f, 0f, true, true, 15.99f, 1f); close()
     }
     path(fill = SolidColor(Color.White)) {
-        moveTo(9f, 23f); lineTo(14.5f, 8f); lineTo(17.5f, 8f); lineTo(23f, 23f); lineTo(20f, 23f); lineTo(16f, 11.5f); lineTo(12f, 23f); close()
+        moveTo(9f, 23f); lineTo(9f, 9f); lineTo(12f, 9f); lineTo(20f, 19f); lineTo(20f, 9f); lineTo(23f, 9f); lineTo(23f, 23f); lineTo(20f, 23f); lineTo(12f, 13f); lineTo(12f, 23f); close()
     }
 }.build()
-
-/**
- * Сфера Нова: мягкий градиент со свечением. [active] — слушает или говорит (дышит и переливается), [level] — громкость голоса.
- * В покое сфера статична: бесконечная анимация у каждого сообщения в чате держала бы видеокарту занятой постоянно.
- */
-@Composable
-fun Orb(size: Dp, active: Boolean = false, level: Float = 0f, modifier: Modifier = Modifier) {
-    if (active) AnimatedOrb(size, level, modifier) else OrbBody(size, 0f, 1f, false, modifier)
-}
-
-@Composable
-private fun AnimatedOrb(size: Dp, level: Float, modifier: Modifier) {
-    val t = rememberInfiniteTransition()
-    val breath by t.animateFloat(0.96f, 1.04f, infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Reverse))
-    val spin by t.animateFloat(0f, 360f, infiniteRepeatable(tween(9000, easing = LinearEasing)))
-    val boost by animateFloatAsState(1f + level * 0.25f, tween(120))
-    OrbBody(size, spin, breath * boost, true, modifier)
-}
-
-@Composable
-private fun OrbBody(size: Dp, spin: Float, scale: Float, active: Boolean, modifier: Modifier) {
-    val p = palette
-    Canvas(modifier.size(size).scale(scale)) {
-        val r = this.size.minDimension / 2
-        // Свечение
-        drawCircle(Brush.radialGradient(listOf(p.accent.copy(alpha = if (active) 0.45f else 0.25f), Color.Transparent), center, r * 1.0f), r)
-        // Тело сферы
-        val angle = Math.toRadians(spin.toDouble() + 45.0)
-        val shift = Offset((Math.cos(angle) * r * 0.25).toFloat(), (Math.sin(angle) * r * 0.25).toFloat())
-        drawCircle(
-            Brush.linearGradient(listOf(p.accent, p.accent2), center - Offset(r, r) + shift, center + Offset(r, r) - shift),
-            r * 0.72f,
-        )
-        // Блик
-        drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.35f), Color.Transparent), center - Offset(r * 0.25f, r * 0.3f), r * 0.45f), r * 0.6f, center - Offset(r * 0.12f, r * 0.15f))
-    }
-}
 
 /** Карточка: поверхность с тонкой рамкой и скруглением 16. */
 @Composable
@@ -136,14 +99,14 @@ fun Panel(modifier: Modifier = Modifier, padding: Dp = 20.dp, content: @Composab
 
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) =
-    Text(text.uppercase(), style = MaterialTheme.typography.labelSmall, modifier = modifier.padding(bottom = 10.dp))
+    Text(text, style = MaterialTheme.typography.labelMedium, color = palette.muted, modifier = modifier.padding(bottom = NovaSpace.s))
 
 /** Заголовок страницы с подзаголовком и действиями справа. */
 @Composable
 fun PageHeader(title: String, subtitle: String? = null, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().padding(bottom = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(bottom = NovaSpace.l), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineSmall)
+            Text(title, style = MaterialTheme.typography.headlineMedium)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodyMedium.copy(color = palette.muted), modifier = Modifier.padding(top = 4.dp))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = actions)
@@ -155,10 +118,10 @@ fun PageHeader(title: String, subtitle: String? = null, actions: @Composable Row
 fun AccentButton(text: String, onClick: () -> Unit, enabled: Boolean = true, icon: ImageVector? = null, modifier: Modifier = Modifier) {
     val p = palette
     Row(
-        modifier.clip(RoundedCornerShape(12.dp))
-            .background(if (enabled) p.gradient else SolidColor(p.surfaceHover))
+        modifier.heightIn(min = 42.dp).clip(RoundedCornerShape(NovaRadius.button))
+            .background(if (enabled) p.accent else p.surfaceHover)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+            .padding(horizontal = NovaSpace.l, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -175,11 +138,11 @@ fun GhostButton(text: String, onClick: () -> Unit, icon: ImageVector? = null, da
     val hovered by src.collectIsHoveredAsState()
     val color = if (danger) p.danger else p.text
     Row(
-        modifier.clip(RoundedCornerShape(12.dp))
+        modifier.heightIn(min = 42.dp).clip(RoundedCornerShape(NovaRadius.button))
             .background(if (hovered && enabled) p.surfaceHover else Color.Transparent)
-            .border(1.dp, p.outline, RoundedCornerShape(12.dp))
+            .border(1.dp, p.outline, RoundedCornerShape(NovaRadius.button))
             .hoverable(src).clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 9.dp),
+            .padding(horizontal = NovaSpace.l, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -216,7 +179,7 @@ fun Field(
     Column(modifier) {
         if (label != null) Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(bottom = 6.dp))
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surfaceHigh).border(1.dp, border, RoundedCornerShape(12.dp))
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(NovaRadius.field)).background(p.surfaceHigh).border(1.dp, border, RoundedCornerShape(NovaRadius.field))
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = if (lines > 1) Alignment.Top else Alignment.CenterVertically,
         ) {
@@ -260,7 +223,7 @@ fun NovaDialog(title: String, onDismiss: () -> Unit, width: Dp = 440.dp, content
     val p = palette
     Dialog(onDismissRequest = onDismiss) {
         Column(
-            Modifier.width(width).clip(RoundedCornerShape(20.dp)).background(p.surface).border(1.dp, p.outline, RoundedCornerShape(20.dp))
+            Modifier.width(width).clip(RoundedCornerShape(NovaRadius.sheet)).background(p.surface).border(1.dp, p.outline, RoundedCornerShape(NovaRadius.sheet))
                 .padding(24.dp),
         ) {
             Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 12.dp))
@@ -277,7 +240,7 @@ fun Toast(message: Pair<Boolean, String>?, onTimeout: () -> Unit, modifier: Modi
     AnimatedVisibility(message != null, enter = fadeIn() + slideInVertically { it / 2 }, exit = fadeOut(), modifier = modifier) {
         val (ok, text) = message ?: (true to "")
         Row(
-            Modifier.widthIn(max = 560.dp).clip(RoundedCornerShape(14.dp)).background(p.surfaceHover).border(1.dp, p.outline, RoundedCornerShape(14.dp))
+            Modifier.widthIn(max = 560.dp).clip(RoundedCornerShape(NovaRadius.field)).background(p.surface).border(1.dp, p.outline, RoundedCornerShape(NovaRadius.field))
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -310,11 +273,11 @@ fun ToggleRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boo
 @Composable
 fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
     val p = palette
-    Row(modifier.clip(RoundedCornerShape(12.dp)).background(p.surfaceHigh).border(1.dp, p.outline, RoundedCornerShape(12.dp)).padding(4.dp)) {
+    Row(modifier.clip(RoundedCornerShape(NovaRadius.field)).background(p.surfaceHigh).border(1.dp, p.outline, RoundedCornerShape(NovaRadius.field)).padding(4.dp)) {
         options.forEach { (value, title) ->
             val on = value == selected
             Box(
-                Modifier.clip(RoundedCornerShape(9.dp)).background(if (on) p.surface else Color.Transparent)
+                Modifier.clip(RoundedCornerShape(NovaRadius.small)).background(if (on) p.surface else Color.Transparent)
                     .then(if (on) Modifier.border(1.dp, p.outline, RoundedCornerShape(9.dp)) else Modifier)
                     .clickable { onSelect(value) }.padding(horizontal = 14.dp, vertical = 7.dp),
             ) { Text(title, style = MaterialTheme.typography.labelLarge.copy(color = if (on) p.text else p.muted)) }
@@ -331,7 +294,7 @@ fun <T> FlowChips(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> 
         options.forEach { (value, title) ->
             val on = value == selected
             Box(
-                Modifier.clip(RoundedCornerShape(10.dp)).background(if (on) p.accent.copy(alpha = 0.16f) else p.surfaceHigh)
+                Modifier.clip(RoundedCornerShape(NovaRadius.small)).background(if (on) p.accent.copy(alpha = 0.16f) else p.surfaceHigh)
                     .border(1.dp, if (on) p.accent.copy(alpha = 0.6f) else p.outline, RoundedCornerShape(10.dp))
                     .clickable { onSelect(value) }.padding(horizontal = 12.dp, vertical = 6.dp),
             ) { Text(title, style = MaterialTheme.typography.labelLarge.copy(color = if (on) p.accent else p.text)) }

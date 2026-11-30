@@ -104,19 +104,22 @@ fun SettingsScreen(c: DesktopContainer, initial: SettingsSection = SettingsSecti
     val p = palette
     val s by c.settings.state.collectAsState()
     var section by remember(initial) { mutableStateOf(initial) }
-    Row(Modifier.fillMaxSize()) {
-        // Список разделов
-        Column(Modifier.width(272.dp).fillMaxHeight().padding(start = 28.dp, end = 12.dp, top = 28.dp)) {
-            Text("Настройки", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 10.dp, bottom = 18.dp))
-            SettingsSection.entries.forEach { item ->
-                SectionItem(item, item == section) { section = item }
+    Column(Modifier.fillMaxSize()) {
+        // Разделы — чипами сверху, как вкладки-переключатели на телефоне.
+        Column(Modifier.widthIn(max = 900.dp).fillMaxWidth().align(Alignment.CenterHorizontally).padding(horizontal = NovaSpace.screen, vertical = NovaSpace.l)) {
+            Text("Настройки", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(start = NovaSpace.xs))
+            androidx.compose.foundation.layout.FlowRow(
+                Modifier.fillMaxWidth().padding(top = NovaSpace.m),
+                horizontalArrangement = Arrangement.spacedBy(NovaSpace.s, Alignment.Start),
+                verticalArrangement = Arrangement.spacedBy(NovaSpace.s),
+            ) {
+                SettingsSection.entries.forEach { item -> SectionChip(item, item == section) { section = item } }
             }
         }
-        Box(Modifier.width(1.dp).fillMaxHeight().background(p.outline))
-        Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
                 Modifier.widthIn(max = 780.dp).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 28.dp),
+                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 item(key = "title-${section.name}") { PageHeader(section.title, section.subtitle) }
@@ -137,20 +140,27 @@ fun SettingsScreen(c: DesktopContainer, initial: SettingsSection = SettingsSecti
 }
 
 @Composable
-private fun SectionItem(item: SettingsSection, selected: Boolean, onClick: () -> Unit) {
+private fun SectionChip(item: SettingsSection, selected: Boolean, onClick: () -> Unit) {
     val p = palette
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(12.dp))
-            .background(if (selected) p.surfaceHover else if (hovered) p.surfaceHigh else Color.Transparent)
-            .hoverable(src).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
+        Modifier.clip(RoundedCornerShape(NovaRadius.field))
+            .background(
+                when {
+                    selected -> p.accent.copy(alpha = if (p.dark) 0.20f else 0.12f)
+                    hovered -> p.surfaceHigh
+                    else -> p.surface
+                },
+            )
+            .border(1.dp, if (selected) Color.Transparent else p.outline, RoundedCornerShape(NovaRadius.field))
+            .hoverable(src).clickable(onClick = onClick).padding(horizontal = NovaSpace.m, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(item.icon, null, tint = if (selected) p.accent else p.muted, modifier = Modifier.size(20.dp))
+        Icon(item.icon, null, tint = if (selected) p.accent else p.muted, modifier = Modifier.size(16.dp))
         Text(
-            item.title, style = MaterialTheme.typography.labelLarge.copy(color = if (selected) p.text else p.muted),
-            modifier = Modifier.padding(start = 12.dp), maxLines = 1,
+            item.title, style = MaterialTheme.typography.labelLarge.copy(color = if (selected) p.accent else p.text),
+            modifier = Modifier.padding(start = 6.dp), maxLines = 1,
         )
     }
 }

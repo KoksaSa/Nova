@@ -102,6 +102,11 @@ data class AssistantReply(
      * цены и названия человек читает глазами, а озвучка десятка карточек утомляет.
      */
     val products: List<ai.nova.core.shopping.ShoppingProduct> = emptyList(),
+    /**
+     * Нова только что включила музыку, радио или видео. Дальше не слушаем: открытый микрофон
+     * и приглушение музыки «глушат» саму песню на десять-двадцать секунд.
+     */
+    val mediaPlaying: Boolean = false,
 )
 
 /** Последний сбой AI — для экрана настроек: что именно не так с подключением. */
@@ -1307,7 +1312,7 @@ class AssistantEngine(
         when (out) {
             is ai.nova.core.skills.SkillOutcome.Say -> AssistantReply(
                 out.text, expectFollowUp = out.followUp, awaitingAnswer = out.followUp, permission = out.permission, speakLanguage = out.speakLanguage,
-                sensitive = out.sensitive, products = out.products, link = out.link,
+                sensitive = out.sensitive, products = out.products, link = out.link, mediaPlaying = out.media,
             )
             is ai.nova.core.skills.SkillOutcome.Run -> execute(out.plan, usedAI = false, offline = false, name = cfg.assistantName)
             null -> null
@@ -1817,8 +1822,12 @@ class AssistantEngine(
         val followUp = plan.expectFollowUp || context.dialogMode || awaitingAnswer || result.pendingConfirmation != null
         // Запись голосовой заметки займёт микрофон: разговор на этом заканчиваем.
         val recording = plan.actions.any { (it as? AssistantAction.Device)?.command == DeviceCommand.VoiceMemo }
+        // Включили музыку или видео — микрофон и приглушение только испортят воспроизведение.
+        val media = result.outcomes.isNotEmpty() && plan.actions.any {
+            it is AssistantAction.Device && (it.command is DeviceCommand.Play || it.command is DeviceCommand.Media)
+        }
         val reply = AssistantReply(
-            endsDialog = recording,
+            endsDialog = recording || media,
             text = parts.filter { it.isNotBlank() }.joinToString("\n").trim().replace("{name}", name),
             outcomes = result.outcomes,
             awaitingConfirmation = result.pendingConfirmation != null,

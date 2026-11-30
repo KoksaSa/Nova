@@ -239,7 +239,8 @@ class WakeWordService : LifecycleService() {
             recognizer?.reset()
             speechService?.setPause(false)
             val s = container.settings.settings.value
-            val wantsMore = reply != null && reply.expectFollowUp && (s.dialogModeEnabled || reply.awaitingAnswer || reply.awaitingConfirmation)
+            val wantsMore = reply != null && reply.expectFollowUp && !reply.endsDialog && !reply.mediaPlaying &&
+                (s.dialogModeEnabled || reply.awaitingAnswer || reply.awaitingConfirmation)
             if (wantsMore && !stoppedByUser && followUps < MAX_FOLLOW_UPS) {
                 followUps++
                 enterCommandMode()
@@ -265,6 +266,8 @@ class WakeWordService : LifecycleService() {
     }
 
     private fun beep() {
+        // Щелчок включённой микрофона можно выключить в настройках: он сбивает и разговор, и музыку.
+        if (!container.settings.settings.value.micSound) return
         runCatching {
             if (tone == null) tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70)
             tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 150)

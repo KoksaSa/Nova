@@ -34,10 +34,23 @@ data class BankPush(
             ?: ExpenseCategories.categorize(raw).takeIf { it != ExpenseCategories.OTHER }
             ?: ExpenseCategories.OTHER
 
-    /** Описание записи: магазин, банк и карта — чтобы потом было понятно, откуда трата. */
+    /** Что это была за операция, если банк не назвал магазин: «Покупка», «Списание», «Перевод». */
+    val operation: String
+        get() = when {
+            Regex("""(?iu)(?<![а-яёa-z])покупк""").containsMatchIn(raw) -> "Покупка"
+            Regex("""(?iu)(?<![а-яёa-z])оплат""").containsMatchIn(raw) -> "Оплата"
+            Regex("""(?iu)(?<![а-яёa-z])снят""").containsMatchIn(raw) -> "Снятие наличных"
+            Regex("""(?iu)(?<![а-яёa-z])перевод""").containsMatchIn(raw) -> "Перевод"
+            else -> "Списание"
+        }
+
+    /**
+     * Описание записи: где потрачено, а если банк магазин не прислал — что за операция.
+     * Название банка сюда не попадает: «Сбер · карта 8123» ничего не говорило о трате.
+     */
     val description: String
         get() = buildString {
-            append(merchant.ifBlank { bank })
+            append(merchant.ifBlank { operation })
             card?.let { append(" · карта ").append(it) }
         }
 
@@ -99,8 +112,22 @@ object BankPushParser {
         setOf(RegexOption.IGNORE_CASE),
     )
 
-    private val INCOME_WORDS = Regex("""(?iu)(?<![а-яёa-z])(зачислен|пополнен|поступлен|поступил|возврат|вернул|перевод от|получен|начислен|доход|пришл)""")
-    private val EXPENSE_WORDS = Regex("""(?iu)(?<![а-яёa-z])(покупка|покупку|оплата|оплачен|списание|списано|снятие|снято|платёж|платеж|перевод|перевели|отправлен|расход)""")
+    /**
+     * Поступление. Слова, которые банк пишет только про деньги «на счёт»: раньше «Перевод 23 000 ₽»
+     * без получателя уходил в расходы, и зарплата портила статистику.
+     */
+    private val INCOME_WORDS = Regex(
+        """(?iu)(?<![а-яёa-z])(зачислен|пополнен|поступлен|поступил|пришл|возврат|вернул|перевод от|отправител|""" +
+            """получен|начислен|доход|зарплат|аванс|кэшбэк|кешбэк)""",
+    )
+    /** Явная трата: если банк пишет так, это расход даже без названия магазина. */
+    private val EXPENSE_WORDS = Regex(
+        """(?iu)(?<![а-яёa-z])(покупка|покупку|оплата|оплачен|списание|списано|снятие|снято|платёж|платеж|""" +
+            """комисси|штраф|подписк|отправлен|расход)""",
+    )
+    /** Перевод: трата, только если назван получатель. Иначе это поступление (в том числе между своими). */
+    private val TRANSFER = Regex("""(?iu)(?<![а-яёa-z])(перевод|перевели|перевел|перевёл|сбп)""")
+    private val RECIPIENT = Regex("""(?iu)(получател|кому|на счёт получател|на счет получател)""")
 
     /**
      * Одноразовые коды, пароли и подтверждения входа. Такие уведомления не должны даже попадать в разбор:
@@ -149,6 +176,9 @@ object BankPushParser {
         if (amountMinor <= 0) return null
         val merchant = merchant(text.ifBlank { raw }, amount.value).orEmpty()
         if (knownBank == null && merchant.isBlank()) return null
+        // «Перевод 23 000 ₽» без получателя — это поступление или перевод между своими счетами,
+        // а не трата. Раньше такие пуши попадали в расходы и портили статистику.
+        val transferWithoutRecipient = TRANSFER.containsMatchIn(raw) && !RECIPIENT.containsMatchIn(raw) && !saysExpense
         return BankPush(
             amountMinor = amountMinor,
             currency = "RUB",
@@ -158,6 +188,7 @@ object BankPushParser {
                 sign > 0 -> true
                 sign < 0 -> false
                 saysIncome -> true
+                transferWithoutRecipient -> true
                 else -> false
             },
             merchant = merchant,
@@ -196,15 +227,17 @@ object BankPushParser {
         val segments = text.split('·', '•', '|', '\n', ';', '.')
             .map { it.trim() }
             .filter { it.isNotBlank() }
+        // «Сбер · карта 8123» — это банк и карта, а не магазин: такие строки пропускаем целиком.
+        val usable = segments.filter { !bankOnlySegment(it) }
         // Сумма и магазин в одном куске: «Оплата 1 250 ₽ в YANDEX GO прошла успешно».
-        for (segment in segments) {
+        for (segment in usable) {
             if (!segment.contains(amountText)) continue
             Regex("""(?iu)(?<![а-яёa-z])в\s+(\S.*)$""").find(segment)?.let { match ->
                 cleanMerchant(match.groupValues[1])?.let { return it }
             }
         }
         // Магазин отдельным куском: «ПЯТЁРОЧКА», «MAGNUM CASH&CARRY», «ПЯТЁРОЧКА 1234».
-        for (segment in segments) {
+        for (segment in usable) {
             if (segment.contains(amountText)) continue
             if (HARD_SKIP.containsMatchIn(segment) || SOFT_SKIP.containsMatchIn(segment)) continue
             // Цифра в куске — ещё не повод выбрасывать его: у магазина часто есть номер точки.
@@ -234,6 +267,26 @@ object BankPushParser {
         return m.groupValues[1].count { it.isLetter() } >= 3
     }
 
+    /**
+     * Строка целиком про банк и карту: «Сбер», «Sber 8013», «Карта *8123», «Сбербанк · карта 8123».
+     * Такие строки в поиске магазина пропускаем: иначе названием траты становился банк.
+     * «Яндекс Go» или «МТС Деньги» магазином остаются — там есть второе слово.
+     */
+    private fun bankOnlySegment(segment: String): Boolean {
+        val v = segment.trim().trim('·', '•', '*', ' ')
+        if (v.isEmpty()) return false
+        if (!BANK_LABEL.containsMatchIn(v)) return false
+        val words = v.split(Regex("""[\s·•*&/,.]+""")).filter { it.isNotBlank() }
+        // Остались только банк, карта, цифры и служебные слова — это не магазин.
+        val rest = words.filterNot { w ->
+            w.any { it.isDigit() } || Regex("""(?iu)^(?:карта|картой|карту|счет|счёт|счету|баланс|остаток|операция|сбер\w*|sber\w*|тинькофф\w*|tinkoff\w*|т-?банк\w*|альфа\w*|альфабанк|alfa\w*|втб\w*|vtb\w*|райф\w*|газпромбанк\w*|росбанк\w*|совкомбанк\w*|открытие|озон|яндекс|псб|мтс|почта|хоум|уралсиб\w*|ак|барс|рнкб|бспб|банк)$""").matches(w)
+        }
+        return rest.isEmpty()
+    }
+
+    /** Магазин не может быть названием банка: «Сбер», «Тинькофф», «Альфа-Банк». */
+    private fun bankNameOnly(v: String): Boolean = bankOnlySegment(v)
+
     private fun cleanMerchant(raw: String): String? {
         var v = raw.trim().trim('"', '«', '»', '\'', ':', ',', '—', '-', '.')
         v = Regex("""(?iu)\s+(?:прошл\w*|успешн\w*|выполнен\w*|одобрен\w*|подтвержден\w*|зачислен\w*)(?:\s.*)?$""").replace(v, "")
@@ -243,6 +296,8 @@ object BankPushParser {
         v = Regex("""\s{2,}""").replace(v.trim(), " ")
         if (v.length < 3) return null
         if (v.lowercase() in NOT_MERCHANT) return null
+        // «Сбер», «Sber 8013», «Карта *8123» — не магазин.
+        if (bankNameOnly(v)) return null
         // Банки пишут магазины капсом: «ПЯТЁРОЧКА» → «Пятёрочка». Латиницу не трогаем: «MAGNUM CASH&CARRY».
         if (v.length > 4 && v.none { it in 'a'..'z' || it in 'A'..'Z' } && v == v.uppercase()) {
             v = v.lowercase().replaceFirstChar { it.titlecase() }

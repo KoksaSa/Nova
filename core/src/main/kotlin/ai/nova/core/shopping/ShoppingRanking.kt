@@ -46,8 +46,36 @@ object ShoppingRanking {
         if (query.size != null && revealsSizes(product) && !hasSize(product, query.size)) return false
         if (query.subject != null && !mentionsSubject(product, query.subject)) return false
         if (product.title.isBlank()) return false
+        // «Худи 56» не должно превращаться в «Чехол на A56 5G»: площадка иногда отдаёт что попало,
+        // и раньше такой товар становился «лучшим», потому что был единственным.
+        if (!mentionsQuery(product, query)) return false
         return true
     }
+
+    /** Есть ли в названии товара хотя бы одно значимое слово запроса (по корням, без цифр). */
+    private fun mentionsQuery(product: ShoppingProduct, query: ShoppingQuery): Boolean {
+        val meaningful = words(query.searchText())
+            .filter { w -> w.any { c -> c.isLetter() } }
+            .filterNot { it in GENERIC }
+        if (meaningful.isEmpty()) return true
+        val title = product.title + " " + (product.brand ?: "")
+        val titleWords = words(title)
+        if (titleWords.isEmpty()) return true
+        val sameWord = meaningful.any { w ->
+            val stem = ai.nova.core.nlp.RuStemmer.stem(w).take(maxOf(3, w.length - 2))
+            titleWords.any { part -> part.startsWith(stem) || stem.startsWith(part.take(maxOf(3, part.length - 2))) }
+        }
+        if (sameWord) return true
+        // Слово не совпало буквально: «кроссовки» и «кеды» — одна полка, «худи» и «чехол» — нет.
+        // Если ни одно слово запроса не из товарного словаря («айфон», «подарок маме»), судить не берёмся.
+        if (meaningful.none { ai.nova.core.shopping.ShoppingIntent.isCategoryWord(it) }) return true
+        // Категорию не распознали — судить не по чему, товар оставляем.
+        if (query.category == ai.nova.core.shopping.ShoppingCategory.OTHER) return true
+        return ai.nova.core.shopping.ShoppingIntent.mentionsCategory(title, query.category)
+    }
+
+    /** Служебные слова запроса: они есть в любом названии и ничего не говорят о товаре. */
+    private val GENERIC = setOf("размер", "размера", "размером", "для", "под", "без", "или", "ещё", "еще", "шт", "штук", "новый")
 
     /** Оценка 0..100: соответствие запросу, доверие к оценке, цена, наличие. */
     fun score(product: ShoppingProduct, query: ShoppingQuery, cheapest: Int?): Double {

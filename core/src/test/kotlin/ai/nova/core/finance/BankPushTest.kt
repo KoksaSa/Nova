@@ -120,12 +120,52 @@ class BankPushTest {
         assertNull(parse("СберБанк", "Покупка 500 ₽ · Баланс 1 000 ₽")?.merchant?.takeIf { it.isNotBlank() })
     }
 
-    /** «Sber 8013» — это карта, а не магазин: имя карты не должно попадать в описание и категорию. */
+    /**
+     * «Sber 8013» — это карта, а не магазин: имя банка и карты не должно становиться описанием траты.
+     * Раньше источник выглядел как «Сбер · карта 8123» — непонятно, где потрачено.
+     */
     @Test fun cardLabelIsNotAMerchant() {
-        val push = parse("СберБанк", "Списание 300 ₽\nSber 8013") ?: error("не разобрано")
+        val push = parse("СберБанк", "Списание 300 ₽\nSber *8013") ?: error("не разобрано")
         assertEquals("", push.merchant)
-        assertEquals("Сбер", push.description)
+        assertEquals("Списание · карта 8013", push.description)
         assertEquals(0, push.category.count { it.isDigit() })
+    }
+
+    /** Заголовок уведомления — название банка: он не должен подменять магазин. */
+    @Test fun bankTitleIsNotTheMerchant() {
+        val push = parse("Сбер", "Покупка 1 162,00 ₽\nПЯТЁРОЧКА\nКарта *8123. Баланс 78 208,66 ₽") ?: error("не разобрано")
+        assertEquals("Пятёрочка", push.merchant)
+        assertEquals("Продукты", push.category)
+        assertTrue(push.description.startsWith("Пятёрочка"), push.description)
+        assertTrue(!push.description.contains("Сбер"), push.description)
+    }
+
+    /** Банк не прислал магазин — в описании операция, а не банк с картой. */
+    @Test fun descriptionWithoutMerchantNamesTheOperation() {
+        val push = parse("Сбер", "Покупка 533,01 ₽. Карта *8123. Баланс 78 208,66 ₽") ?: error("не разобрано")
+        assertEquals("", push.merchant)
+        assertEquals("Покупка · карта 8123", push.description)
+        assertFalse(push.description.contains("Сбер"))
+    }
+
+    /** Поступление на карту — не расход, даже если банк не написал слово «зачисление». */
+    @Test fun incomingTransferWithoutRecipientIsNotAnExpense() {
+        val push = parse("Сбер", "Перевод 23 000 ₽. Карта *8123") ?: error("не разобрано")
+        assertTrue(push.isIncome)
+        assertEquals("Доходы", push.category)
+        assertEquals(2_300_000, push.amountMinor)
+    }
+
+    /** А перевод с названным получателем — настоящая трата. */
+    @Test fun outgoingTransferWithRecipientIsExpense() {
+        val push = parse("Сбер", "Перевод 5 000 ₽. Получатель ИВАН И. Карта *8123") ?: error("не разобрано")
+        assertFalse(push.isIncome)
+    }
+
+    @Test fun salaryAndRefillAreIncome() {
+        assertTrue(parse("Сбер", "Зарплата 55 172,66 ₽. Карта *8123")?.isIncome == true)
+        assertTrue(parse("Сбер", "Пополнение 10 000 ₽. Карта *8123")?.isIncome == true)
+        assertTrue(parse("Сбер", "Поступление 1 000 ₽ от АННЫ. Карта *8123")?.isIncome == true)
     }
 
     /** Категорию подсказывает текст пуша, когда магазина в уведомлении нет. */

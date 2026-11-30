@@ -125,7 +125,7 @@ internal fun WithToast(content: @Composable (show: (Pair<Boolean, String>) -> Un
 internal fun CheckCircle(checked: Boolean, onClick: () -> Unit) {
     val p = palette
     Box(
-        Modifier.size(22.dp).clip(CircleShape).background(if (checked) p.gradient else androidx.compose.ui.graphics.SolidColor(Color.Transparent))
+        Modifier.size(22.dp).clip(CircleShape).background(if (checked) p.accent else Color.Transparent)
             .border(1.5.dp, if (checked) Color.Transparent else p.faint, CircleShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { if (checked) Icon(Icons.Rounded.Check, null, tint = p.onAccent, modifier = Modifier.size(14.dp)) }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.TouchApp
@@ -97,6 +98,15 @@ internal fun VoiceSpeechPage(c: AppContainer, onBack: () -> Unit) {
                     "Начните говорить — ${s.assistantName} сразу замолчит и станет слушать. Слово «стоп» работает всегда",
                     s.bargeIn,
                 ) { v -> scope.launch { c.settings.setBargeIn(v) } }
+            }
+            Group(Modifier.padding(top = 12.dp)) {
+                // Щелчок микрофона сбивал и разговор, и песню: теперь его можно выключить совсем.
+                SwitchItem(
+                    "Звук микрофона",
+                    if (s.micSound) "Короткий щелчок, когда ${s.assistantName} начинает слушать"
+                    else "Тихо: ${s.assistantName} слушает без щелчка",
+                    s.micSound, icon = Icons.Rounded.Mic,
+                ) { v -> scope.launch { c.settings.setMicSound(v) } }
             }
         }
         if (s.ttsEnabled) item(key = "nova-voice") { NovaVoiceSection(c) }

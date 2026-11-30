@@ -42,7 +42,7 @@ class DesktopSettings(private val file: File) {
         val novaSpeed: Int = 100,
         // --- Оформление
         /** Цвет Нова: nova, indigo, green… (как на телефоне). */
-        val accent: String = "nova",
+        val accent: String = "teal",
         // --- Напоминания
         /** Окно напоминания поверх всех программ (не зависит от уведомлений Windows). */
         val reminderPopup: Boolean = true,

@@ -53,7 +53,8 @@ object SummaryDelivery {
         val full = fullText(c, text)
         if (full.isEmpty()) return full
         c.engine.recordScheduledReport(full)
-        Notifications.notifySafely(context, notificationId, notification(context, notificationId, title, full))
+        // Сводка — тоже «пуш»: если уведомления Нова выключены, тихо кладём её в историю чата.
+        if (Notifications.infoEnabled) Notifications.notifySafely(context, notificationId, notification(context, notificationId, title, full))
         // Сначала уведомление и запись в историю — чтение вслух идёт следом и не задерживает их.
         if (speak && c.settings.current().ttsEnabled) {
             withTimeoutOrNull(SPEAK_TIMEOUT_MS) {

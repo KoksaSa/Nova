@@ -92,7 +92,7 @@ private fun AlertCard(c: DesktopContainer, a: ReminderAlerts.Alert, onOpen: () -
         Modifier.fillMaxWidth().clip(shape).background(p.surface).border(1.dp, p.accent.copy(alpha = 0.5f), shape).padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(p.gradient), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(30.dp).clip(RoundedCornerShape(NovaRadius.small)).background(p.accent), contentAlignment = Alignment.Center) {
                 Icon(Icons.Rounded.Alarm, null, tint = p.onAccent, modifier = Modifier.size(17.dp))
             }
             Column(Modifier.weight(1f).padding(start = 10.dp)) {

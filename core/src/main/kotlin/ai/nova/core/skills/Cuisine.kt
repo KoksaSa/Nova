@@ -68,6 +68,14 @@ object Cuisine {
     )
     private val RECIPE_WORD = Rx.of("""^(?:нова[,!]?\s*)?(?:а\s+)?(?:дай|дайте|подскажи|расскажи|напомни)?\s*рецепт\w*\s+(.+)$""")
 
+    /**
+     * «Найди ингредиенты для лагмана», «продукты для борща» — это вопрос о рецепте, а не поиск в интернете:
+     * раньше такая фраза уходила в веб-поиск и Нова открывала статьи о блюде вместо состава.
+     */
+    private val INGREDIENTS = Rx.of(
+        """^(?:нова[,!]?\s*)?(?:а\s+|ну\s+|и\s+)?(?:найди|найти|поищи|поискать|подскажи|покажи|дай|дайте)?\s*(?:список\s+)?(?:ингредиент\w*|продукт\w*)\s+(?:для|на|к)\s+(.+)$""",
+    )
+
     /** Согласие на предложение: «да», «давай», «конечно», «да, добавь». */
     private val AGREE = Rx.of("""^(?:да|давай|давайте|конечно|ага|угу|хорошо|ок|окей|да,?\s+(?:давай|добавь|конечно|помоги|приготовим))\b.*$""")
 
@@ -88,6 +96,9 @@ object Cuisine {
         if (t.isEmpty()) return null
         HOW_STRONG.find(t)?.groupValues?.get(1)?.let { return cleanDish(it).takeIf { d -> d.length >= 2 }?.let { d -> Ask(d, true) } }
         HOW_WEAK.find(t)?.groupValues?.get(1)?.let { return cleanDish(it).takeIf { d -> d.length >= 2 }?.let { d -> Ask(d, false) } }
+        INGREDIENTS.find(t)?.groupValues?.get(1)?.let { raw ->
+            return cleanDish(raw).takeIf { it.length >= 2 }?.let { Ask(it, true) }
+        }
         val strong = RECIPE_WORD.find(t)?.groupValues?.get(1)
         if (strong != null) return cleanDish(strong).takeIf { it.length >= 2 }?.let { Ask(it, false) }
         val raw = NEED.find(t)?.groupValues?.get(1)

@@ -83,7 +83,7 @@ fun main(args: Array<String>) {
 
     application {
         var visible by remember { mutableStateOf(!startHidden) }
-        var section by remember { mutableStateOf(Section.CHAT) }
+        var section by remember { mutableStateOf(Section.HOME) }
         // Тема системы читается внутри окна; окно напоминаний берёт её отсюда.
         var systemDarkNow by remember { mutableStateOf(true) }
         val tray = rememberTrayState()

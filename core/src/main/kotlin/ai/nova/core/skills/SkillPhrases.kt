@@ -626,7 +626,7 @@ object SkillPhrases {
             return SkillCommand.MusicPlay(null, null)
         }
         // «включи песню Кино — Группа крови» — играет встроенный плеер Нова.
-        rx("""^(?:включи|поставь|запусти|вруби|врубай|сыграй|проиграй|найди|поищи)\s+(?:мне\s+)?(?:песню|песенку|трек|композицию|музыку|музычку|музон)\s+(.+)$""").find(t)?.let { m ->
+        rx("""^(?:включи|поставь|запусти|вруби|врубай|сыграй|проиграй|найди|поищи)\s+(?:мне\s+)?(?:песни|песен|песню|песнь|песенку|треки|трек|композицию|музыку|музычку|музон)\s+(.+)$""").find(t)?.let { m ->
             trackQuery(m.groupValues[1])?.let { return SkillCommand.MusicPlay(it) }
         }
         // «включи мне Многоточие» — песню не назвали, назвали исполнителя: включаем его песни.
@@ -803,6 +803,19 @@ object SkillPhrases {
     /** Признак товара без слова «купить»: размер, бюджет или рейтинг — их не называют про маршрут. */
     private val PRODUCT_MARKER = rx("""(?:размер\w*|р-р|бюджет\w*|не\s+дороже|до\s+\d|от\s+\d|рейтинг\w*)""")
 
+    /** «Ещё худи», «другие наушники» — продолжение подбора, а не запись в заметки. */
+    private val MORE_PRODUCTS = rx("""^(?:а\s+)?(?:ещё|еще|другие|другой|другую|больше|дальше)\b""")
+
+    /** «Где купить коляску», «что купить в подарок»: покупка названа вопросом о месте или выборе. */
+    private val PURCHASE_QUESTION = rx("""(?:^|\s)(?:где|что|чем)\s+(?:купить|заказать|приобрести|найти)\b""")
+
+    /**
+     * «Найди отвёртку», «поищи наушники» — тоже просьба о товаре. Раньше такие фразы уходили в Википедию,
+     * и на «найди отвёртку» Нова рассказывала про коктейль. Магазин открываем только для товарных слов
+     * и не трогаем маршрут, аптеку, песню, статью — их отсекает NOT_SHOPPING и другие навыки выше.
+     */
+    private val SEARCH_VERB = rx("""^(?:а\s+)?(?:найди|поищи|найти|поискать|посмотри|глянь|покажи)\b(?:\s+мне)?\s*""")
+
     /** Продукты уходят в список покупок, если человек не сказал, что ищет их в магазине. */
     private val SHOP_IN_STORE = rx("""\b(?:для\s+покупки|в\s+магазине|в\s+супермаркете|на\s+озоне|на\s+вайлдберриз|на\s+wildberries)""")
 
@@ -858,15 +871,34 @@ object SkillPhrases {
         val category = ShoppingIntent.category(t)
         // «Нужна ли куртка?» — вопрос о погоде, а не о покупке.
         if (marketplaces == null && QUESTION_LI.containsMatchIn(t)) return null
-        if (category == null) return null
+        if (category == null) {
+            // Явная покупка незнакомого товара: «купи фигурки вархаммер», «где купить подарок маме».
+            // Раньше такие фразы становились задачей «Купить фигурки», хотя человек просил магазин.
+            if (!STRONG_PURCHASE.containsMatchIn(t) || NON_PRODUCT.containsMatchIn(t)) return null
+            return SkillCommand.Shopping(ShoppingIntent.parse(original))
+        }
         // «Сколько стоят кеды» — цена и есть повод искать товар; «кеды puma 46 размер до 10 тысяч» — тоже.
-        val purchase = PURCHASE_VERB.containsMatchIn(t) || PRICE_QUESTION.containsMatchIn(t) ||
-            PRODUCT_MARKER.containsMatchIn(t) || marketplaces != null
+        val searchVerb = SEARCH_VERB.containsMatchIn(t)
+        val purchase = PURCHASE_VERB.containsMatchIn(t) || PURCHASE_QUESTION.containsMatchIn(t) ||
+            PRICE_QUESTION.containsMatchIn(t) || PRODUCT_MARKER.containsMatchIn(t) || marketplaces != null ||
+            searchVerb || MORE_PRODUCTS.containsMatchIn(t)
         if (!purchase) return null
         // Продукты ищут на площадке только по явной просьбе: «купи хлеб» — это список покупок.
         if (category == ShoppingCategory.FOOD && marketplaces == null && !SHOP_IN_STORE.containsMatchIn(t)) return null
         return SkillCommand.Shopping(ShoppingIntent.parse(original))
     }
+
+    /**
+     * Покупка названа прямо: «купи», «закажи», «где купить», «в магазине». Только с такими словами
+     * незнакомый товар уходит в поиск по магазинам — «хочу спать» и «надо позвонить» остаются как были.
+     */
+    private val STRONG_PURCHASE = rx(
+        """^(?:а\s+)?(?:нова,?\s*)?(?:купи|купить|куплю|прикуп\w*|закаж\w*|заказать|подбер\w*|подобра\w*|выбер\w*|выбрать)\b|""" +
+            """^(?:где|что|чем)\s+(?:купить|заказать|приобрести)\b|\b(?:в\s+магазин\w*|на\s+рынке)\b""",
+    )
+
+    /** Просьба, которая начинается как покупка, но товара в ней нет: «купи поесть», «закажи такси». */
+    private val NON_PRODUCT = rx("""(?:^|\s)(?:поесть|перекусить|попить|выпить|покурить|поспать|отдохнуть|такси|билет\w*)(?:\s|$)""")
 
     /** Число из фразы: «пять» → 5. */
     fun number(t: String): Int? = RuNumbers.mergeNumberWords(RuTokenizer.tokenize(t)).firstNotNullOfOrNull { it.number }?.toInt()

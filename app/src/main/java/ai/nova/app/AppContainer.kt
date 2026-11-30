@@ -312,6 +312,10 @@ class AppContainer(private val context: Context) {
     val stepSync: ai.nova.app.health.StepSync by lazy { ai.nova.app.health.StepSync(context.applicationContext, store.habits, time) }
 
     init {
+        // Настройка «Уведомления Нова» гейтит информационные пуши: траты из банков, сводки, результаты.
+        appScope.launch {
+            settings.settings.collect { ai.nova.app.reminders.Notifications.infoEnabled = it.notificationsEnabled }
+        }
         // Шаги обновляем на старте: настройки к этому моменту прочитаны.
         appScope.launch {
             settings.loaded.first { it }

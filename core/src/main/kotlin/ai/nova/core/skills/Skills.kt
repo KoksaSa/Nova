@@ -35,6 +35,11 @@ sealed interface SkillOutcome {
         val products: List<ai.nova.core.shopping.ShoppingProduct> = emptyList(),
         /** Страница, которую навык открыл: остаётся в истории ссылкой, чтобы вернуться к ней позже. */
         val link: String? = null,
+        /**
+         * Нова только что включила музыку, радио или видео. Слушать дальше нельзя: микрофон и приглушение
+         * музыки «глушат» саму песню на десять-двадцать секунд.
+         */
+        val media: Boolean = false,
     ) : SkillOutcome
 
     /** Выполнить обычные действия (открыть ссылку, поиск в интернете). */
@@ -803,7 +808,7 @@ class Skills(
     private suspend fun playStation(): SkillOutcome {
         repeat(minOf(3, stations.size)) {
             val s = stations[stationIndex]
-            if (host.playRadio(s)) return SkillOutcome.Say("Включаю ${s.name}. Скажите «выключи радио» или «следующая станция».")
+            if (host.playRadio(s)) return SkillOutcome.Say("Включаю ${s.name}. Скажите «выключи радио» или «следующая станция».", media = true)
             stationIndex = (stationIndex + 1) % stations.size
         }
         return SkillOutcome.Say("Радио сейчас не отвечает. Проверьте интернет и попробуйте ещё раз.")
@@ -839,6 +844,7 @@ class Skills(
                         wanted != null -> "Включаю «${pretty(wanted)}» — ${app.title}.$hint"
                         else -> "Включаю музыку в ${app.title}.$hint"
                     },
+                    media = true,
                 )
             }
             // Плеер мог открыться, но не начать играть (подписка, отказ службы воспроизведения) — не обещаем лишнего.
@@ -870,7 +876,7 @@ class Skills(
         if (!host.playTrack(track)) return SkillOutcome.Say("Нашла «${track.label}», но включить не получилось — проверьте интернет.")
         val suggested = MusicApp.PREFERRED.firstOrNull { host.hasMusicApp(it) }
         val hint = if (suggested != null) " Целиком — скажите «включи в ${suggested.spoken}»." else ""
-        return SkillOutcome.Say("Включаю «${track.label}» — короткий фрагмент.$hint")
+        return SkillOutcome.Say("Включаю «${track.label}» — короткий фрагмент.$hint", media = true)
     }
 
     /** В каком приложении включать песню: выбранное раньше, иначе первое, что умеет включать по названию. */
@@ -894,7 +900,7 @@ class Skills(
         if (host.playInMusicApp(query, app)) {
             lastMusicQuery = query
             lastMusicAt = time.now()
-            return SkillOutcome.Say("Включаю «$query» в ${app.title}.")
+            return SkillOutcome.Say("Включаю «$query» в ${app.title}.", media = true)
         }
         return SkillOutcome.Say("Не получилось включить «$query» в ${app.title}. Проверьте приложение и скажите ещё раз.")
     }
@@ -905,7 +911,7 @@ class Skills(
      * иначе открываем музыкальное приложение (то, что выбрали в прошлый раз, или единственное).
      */
     private suspend fun musicWithoutQuery(): SkillOutcome {
-        if (host.resumeMusic()) return SkillOutcome.Say("Продолжаю музыку.")
+        if (host.resumeMusic()) return SkillOutcome.Say("Продолжаю музыку.", media = true)
         val installed = MusicApp.PREFERRED.filter { host.hasMusicApp(it) }
         if (installed.isEmpty()) {
             return SkillOutcome.Say("На телефоне нет музыкального приложения. Скажите «включи песню Кино — Группа крови» — сыграю её сама.")
@@ -926,7 +932,7 @@ class Skills(
         // Выбор запоминаем до попытки: если приложение не открылось, спрашивать второй раз всё равно нельзя.
         host.rememberMusicApp(app)
         if (host.playInMusicApp("", app)) {
-            return SkillOutcome.Say("Включаю музыку в ${app.title}.")
+            return SkillOutcome.Say("Включаю музыку в ${app.title}.", media = true)
         }
         return SkillOutcome.Say("Не получилось открыть ${app.title}. Проверьте, что приложение работает, и скажите ещё раз.")
     }
@@ -966,6 +972,7 @@ class Skills(
         return SkillOutcome.Say(
             if (played) "Лайк в приложении ставится вручную, но «$label» уже играет — нажмите сердечко в приложении."
             else "Лайк в музыкальном приложении я поставить не могу — это делает только само приложение. Скажу иначе: «включи песню $query».",
+            media = played,
         )
     }
 

@@ -11,6 +11,7 @@ import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -84,13 +85,27 @@ class ShoppingTest {
             "найди видео кота",
             "найди фильм",
             "найди часы работы аптеки",
-            "найди молоток",
-            "найди корм для кошек",
             "найди рецепт борща",
             "найди информацию о Гагарине",
         ).forEach { text ->
             val cmd = SkillPhrases.parse(text, today)
             assertTrue(cmd !is SkillCommand.Shopping, "$text → $cmd")
+        }
+    }
+
+    @Test
+    fun `найди и товар открывают магазин, а не статью`() {
+        // «Найди отвёртку» раньше уходило в Википедию и рассказывало про коктейль «Отвёртка».
+        val today = java.time.LocalDate.of(2026, 9, 25)
+        val home = mapOf(
+            "найди отвёртку" to "отвёртку",
+            "найди молоток" to "молоток",
+            "поищи наушники" to "наушники",
+        )
+        home.forEach { (text, product) ->
+            val cmd = SkillPhrases.parse(text, today)
+            assertIs<SkillCommand.Shopping>(cmd, "$text → $cmd")
+            assertTrue(cmd.query.text.contains(product.replace('ё', 'е').take(5)), "$text → ${cmd.query.text}")
         }
     }
 
