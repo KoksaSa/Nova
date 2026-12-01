@@ -77,6 +77,18 @@ class SqlReminderRepository(
         return update(current.copy(active = false))
     }
 
+    override suspend fun reactivate(id: String, triggerAt: Instant): Reminder? {
+        val current = get(id) ?: return null
+        return update(
+            current.copy(
+                triggerAt = triggerAt,
+                active = true,
+                // У разового напоминания «было» больше не актуально: оно снова впереди.
+                lastFiredAt = if (current.recurrence == null) null else current.lastFiredAt,
+            ),
+        )
+    }
+
     override suspend fun delete(id: String): Boolean {
         val ok = io {
             val existing = q.selectById(id).executeAsOneOrNull()?.takeIf { it.deleted == 0L } ?: return@io false

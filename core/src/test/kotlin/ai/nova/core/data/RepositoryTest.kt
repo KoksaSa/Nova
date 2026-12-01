@@ -50,6 +50,30 @@ class RepositoryTest {
         assertEquals(1, env.store.reminders.active().size)
     }
 
+    @Test fun reactivateBringsPastAndDisabledRemindersBack() = runTest {
+        val env = TestEnv()
+        val first = Instant.parse("2026-09-28T06:00:00Z")
+        val later = Instant.parse("2026-10-10T06:00:00Z")
+
+        // Прошедшее разовое: событие уже сработало, отметка о прошлом сбрасывается.
+        val once = env.store.reminders.create("Разово", first, null, "Europe/Moscow")
+        env.store.reminders.markFired(once.id, first)
+        val restored = env.store.reminders.reactivate(once.id, later)!!
+        assertTrue(restored.active)
+        assertEquals(later, restored.triggerAt)
+        assertNull(restored.lastFiredAt)
+        assertTrue(env.store.reminders.active().any { it.id == once.id })
+
+        // Отключённое повторяющееся: правило сохраняется, меняется только ближайшее время.
+        val rule = Recurrence(Recurrence.Frequency.WEEKLY, daysOfWeek = setOf(java.time.DayOfWeek.MONDAY), time = LocalTime.of(9, 0))
+        val recurring = env.store.reminders.create("Проверить почту", first, rule, "Europe/Moscow")
+        env.store.reminders.cancel(recurring.id)
+        val back = env.store.reminders.reactivate(recurring.id, later)!!
+        assertTrue(back.active)
+        assertEquals(later, back.triggerAt)
+        assertEquals(rule, back.recurrence)
+    }
+
     @Test fun wipeClearsEverything() = runTest {
         val env = TestEnv()
         env.store.notes.create(NoteKind.IDEA, "x", "")

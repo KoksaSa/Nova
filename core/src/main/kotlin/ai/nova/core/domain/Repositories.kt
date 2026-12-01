@@ -60,6 +60,11 @@ interface ReminderRepository {
     /** Отмечает срабатывание: для повторяющихся вычисляет следующее время, разовые деактивирует. */
     suspend fun markFired(id: String, firedAt: Instant): Reminder?
     suspend fun cancel(id: String): Reminder?
+    /**
+     * Возвращает прошедшее или отключённое напоминание в активные на новое время.
+     * Правило повторения сохраняется; у разового сбрасывается отметка о прошлом срабатывании.
+     */
+    suspend fun reactivate(id: String, triggerAt: Instant): Reminder?
     suspend fun delete(id: String): Boolean
 }
 

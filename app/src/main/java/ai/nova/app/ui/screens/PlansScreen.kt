@@ -1,5 +1,7 @@
 package ai.nova.app.ui.screens
 
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -60,6 +62,7 @@ import ai.nova.core.nlp.RuDateTimeParser
 import kotlinx.coroutines.launch
 import ai.nova.app.ui.components.bodySecondaryStyle
 import ai.nova.app.ui.theme.NovaSpace
+import java.time.LocalDate
 
 /** План → календарь телефона: одно нажатие вместо ручного ввода события. */
 private fun addToCalendar(c: AppContainer, context: android.content.Context, title: String, at: java.time.Instant, allDay: Boolean, scope: kotlinx.coroutines.CoroutineScope) {
@@ -211,6 +214,45 @@ fun PlansScreen(c: AppContainer, segment: Int, onSegment: (Int) -> Unit) {
     editTask?.let { t -> TaskEditor(c, t, onDismiss = { editTask = null }) }
     editReminder?.let { r ->
         var askDelete by remember { mutableStateOf(false) }
+        var pickError by remember(r.id) { mutableStateOf<String?>(null) }
+
+        /** День и время выбираются вручную: так можно вернуть прошедшее или отключённое напоминание. */
+        fun chooseWhen() {
+            val now = c.time.now()
+            val base = r.triggerAt.atZone(zone)
+            val suggested = if (base.toInstant().isAfter(now)) base else now.atZone(zone).plusHours(1)
+            val date = DatePickerDialog(
+                context,
+                { _, year, month, day ->
+                    TimePickerDialog(
+                        context,
+                        { _, hour, minute ->
+                            val at = LocalDate.of(year, month + 1, day).atTime(hour, minute).atZone(zone).toInstant()
+                            if (!at.isAfter(c.time.now())) {
+                                pickError = "Это время уже прошло — выберите позже."
+                            } else {
+                                scope.launch {
+                                    val updated = c.store.reminders.reactivate(r.id, at) ?: return@launch
+                                    c.reminderScheduler.schedule(updated)
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Напомню " + RuFormat.dateTime(at, zone, c.time.now()),
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                    editReminder = null
+                                }
+                            }
+                        },
+                        suggested.hour, suggested.minute, true,
+                    ).show()
+                },
+                suggested.year, suggested.monthValue - 1, suggested.dayOfMonth,
+            )
+            // Прошлый день выбрать нельзя: вернуть напоминание можно только вперёд.
+            date.datePicker.minDate = c.time.today().atStartOfDay(zone).toInstant().toEpochMilli()
+            date.show()
+        }
+
         EditorSheet("Напоминание", onDismiss = { editReminder = null }) {
             Text(r.text, style = MaterialTheme.typography.bodyLarge)
             Text(
@@ -218,6 +260,16 @@ fun PlansScreen(c: AppContainer, segment: Int, onSegment: (Int) -> Unit) {
                     (r.recurrence?.let { ", ${it.describeRu()}" } ?: ""),
                 style = bodySecondaryStyle(),
             )
+            if (!r.active) {
+                Text(
+                    "Напоминание можно вернуть: выберите новый день и время.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            pickError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 SecondaryButton("Удалить", { askDelete = true }, danger = true)
                 if (r.active && r.recurrence == null) SecondaryButton("В календарь", {
@@ -228,6 +280,11 @@ fun PlansScreen(c: AppContainer, segment: Int, onSegment: (Int) -> Unit) {
                     scope.launch { c.reminderScheduler.cancel(r.id); c.store.reminders.cancel(r.id) }
                     editReminder = null
                 })
+            }
+            if (r.active) {
+                SecondaryButton("Перенести на другой день", ::chooseWhen, modifier = Modifier.fillMaxWidth())
+            } else {
+                PrimaryButton("Включить и выбрать день", ::chooseWhen, modifier = Modifier.fillMaxWidth())
             }
         }
         if (askDelete) ConfirmDialog("Удалить напоминание?", "«${r.text}» будет удалено.", "Удалить", onConfirm = {
