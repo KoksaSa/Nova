@@ -135,6 +135,8 @@ data class AppSettings(
     val ttsEnabled: Boolean = true,
     /** Щелчок, когда Нова начинает слушать. По умолчанию тихо: звук сбивал и разговор, и музыку. */
     val micSound: Boolean = false,
+    /** Подсветка краёв экрана, пока Нова слушает и отвечает; работает на заблокированном экране. */
+    val edgeGlow: Boolean = false,
     /** Уведомления Нова: траты из пушей банков, сводки, результаты. Будильники и напоминания звонят всегда. */
     val notificationsEnabled: Boolean = true,
     /** Зачитывать обычные напоминания вслух при срабатывании. */
@@ -269,6 +271,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) : ProfileSync 
         val syncChat = booleanPreferencesKey("sync_chat")
         val tts = booleanPreferencesKey("tts")
         val micSound = booleanPreferencesKey("mic_sound")
+        val edgeGlow = booleanPreferencesKey("edge_glow")
         val notifications = booleanPreferencesKey("notifications")
         val speakReminders = booleanPreferencesKey("speak_reminders")
         val speakRemindersHeadphones = booleanPreferencesKey("speak_reminders_headphones_only")
@@ -382,6 +385,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) : ProfileSync 
             syncChat = p[K.syncChat] ?: false,
             ttsEnabled = p[K.tts] ?: true,
             micSound = p[K.micSound] ?: false,
+            edgeGlow = p[K.edgeGlow] ?: false,
             notificationsEnabled = p[K.notifications] ?: true,
             speakReminders = p[K.speakReminders] ?: false,
             speakRemindersHeadphonesOnly = p[K.speakRemindersHeadphones] ?: false,
@@ -508,6 +512,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) : ProfileSync 
     suspend fun setSyncChat(v: Boolean) = store.edit { it[K.syncChat] = v }
     suspend fun setTts(v: Boolean) = store.edit { it[K.tts] = v }
     suspend fun setMicSound(v: Boolean) = store.edit { it[K.micSound] = v }
+    suspend fun setEdgeGlow(v: Boolean) = store.edit { it[K.edgeGlow] = v }
     suspend fun setNotifications(v: Boolean) = store.edit { it[K.notifications] = v }
     suspend fun setSpeakReminders(v: Boolean) = store.edit { it[K.speakReminders] = v }
     suspend fun setSpeakRemindersHeadphonesOnly(v: Boolean) = store.edit { it[K.speakRemindersHeadphones] = v }

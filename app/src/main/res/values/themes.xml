@@ -13,4 +13,11 @@
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowAnimationStyle">@android:style/Animation.Translucent</item>
     </style>
+
+    <!-- Подсветка краёв поверх блокировки: только прозрачное окно с рамкой. -->
+    <style name="Theme.Nova.Glow" parent="Theme.Nova.Assist">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>

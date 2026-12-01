@@ -67,6 +67,7 @@ class WakeWordService : LifecycleService() {
         super.onStartCommand(intent, flags, startId)
         if (intent?.action == ACTION_STOP) {
             // appScope, а не lifecycleScope: запись не должна отмениться вместе с сервисом.
+            container.edgeGlow.hide()
             container.appScope.launch { container.settings.setWakeWord(false) }
             stopSelf()
             return START_NOT_STICKY
@@ -190,6 +191,7 @@ class WakeWordService : LifecycleService() {
         mode = Mode.COMMAND
         commandDeadline = System.currentTimeMillis() + COMMAND_WINDOW_MS
         updateNotification(getString(R.string.wake_command))
+        container.edgeGlow.showIfNeeded()
         if (announce) sayListening() else beep()
     }
 
@@ -218,12 +220,15 @@ class WakeWordService : LifecycleService() {
     private fun userStopped() {
         if (stoppedByUser) return
         stoppedByUser = true
+        container.edgeGlow.hide()
         container.voice.stop()
     }
 
     private fun dispatch(command: String) {
         mode = Mode.PROCESSING
         stoppedByUser = false
+        // Пока Нова думает и отвечает, на блокировке горят края экрана.
+        container.edgeGlow.showIfNeeded()
         // Микрофон не выключаем: во время ответа распознаётся только «стоп», остальное (в том числе голос Нова) игнорируется.
         updateNotification(getString(R.string.wake_thinking))
         lifecycleScope.launch {
@@ -261,6 +266,7 @@ class WakeWordService : LifecycleService() {
     private fun backToWaiting() {
         mode = Mode.WAITING
         followUps = 0
+        container.edgeGlow.hide()
         lifecycleScope.launch { container.voice.endDialog() }
         updateNotification(getString(R.string.wake_listening, container.settings.settings.value.assistantName))
     }
@@ -301,6 +307,7 @@ class WakeWordService : LifecycleService() {
 
     override fun onDestroy() {
         running = false
+        container.edgeGlow.hide()
         stopVosk()
         runCatching { recognizer?.close() }
         recognizer = null

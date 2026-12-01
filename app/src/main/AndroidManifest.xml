@@ -218,6 +218,18 @@
             </intent-filter>
         </activity>
 
+        <!-- Подсветка краёв поверх блокировки, пока Нова слушает и отвечает. -->
+        <activity
+            android:name=".voice.EdgeGlowActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:noHistory="true"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Nova.Glow"
+            android:turnScreenOn="true" />
+
         <!-- Долгая диктовка при погашенном экране: микрофон и блокировка сна, пока человек диктует. -->
         <service
             android:name=".voice.DictationService"

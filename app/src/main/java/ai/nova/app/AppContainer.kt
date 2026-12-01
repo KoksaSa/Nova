@@ -168,6 +168,8 @@ class AppContainer(private val context: Context) {
     private val resolver by lazy { TargetResolver(search, store.notes, store.tasks, store.reminders, store.memories) }
     /** Команды телефону (таймер, будильник, приложения, звонки…); запасной таймер — напоминание Нова. */
     val launcher = ai.nova.app.device.BackgroundLauncher(context)
+    /** Подсветка краёв экрана на блокировке, пока Нова слушает и отвечает. */
+    val edgeGlow = ai.nova.app.voice.EdgeGlowController(context, settings, launcher)
     val systemAccess = ai.nova.app.device.SystemAccess(context)
     val updates = ai.nova.app.update.UpdateManager(context)
     val appLock = ai.nova.app.security.AppLock(context)

@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Headset
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -77,6 +78,7 @@ internal fun VoiceSpeechPage(c: AppContainer, onBack: () -> Unit) {
     val systemMode = s.voiceMode == "system" || (s.voiceMode == "auto" && !c.novaVoiceModels.isReady(c.novaVoiceModels.effective(s.novaVoice)))
     var voices by remember { mutableStateOf<List<AndroidTtsProvider.VoiceOption>?>(null) }
     var engines by remember { mutableStateOf<List<AndroidTtsProvider.EngineOption>>(emptyList()) }
+    val overlayAllowed = remember(resume, s.edgeGlow) { Settings.canDrawOverlays(context) }
     // Синтезатор телефона проверяем, только если он сейчас говорит или открыт «Дополнительно».
     LaunchedEffect(s.ttsEngine, resume, advanced, systemMode) {
         if (systemMode || advanced) { voices = null; c.tts.recheck(); engines = c.tts.engines(); voices = c.tts.russianVoices() }
@@ -112,6 +114,28 @@ internal fun VoiceSpeechPage(c: AppContainer, onBack: () -> Unit) {
                     else "Тихо: ${s.assistantName} слушает без щелчка",
                     s.micSound, icon = Icons.Rounded.Mic,
                 ) { v -> scope.launch { c.settings.setMicSound(v) } }
+            }
+        }
+        item(key = "edge-glow") {
+            SectionLabel("Подсветка на блокировке")
+            Group {
+                SwitchItem(
+                    "Подсветка краёв экрана",
+                    "Края экрана светятся, пока ${s.assistantName} слушает, думает и отвечает. Только на заблокированном экране; экран на это время включится",
+                    s.edgeGlow, icon = Icons.Rounded.LightMode,
+                ) { v -> scope.launch { c.settings.setEdgeGlow(v) } }
+                if (s.edgeGlow && !overlayAllowed) {
+                    GroupDivider(inset = 66.dp)
+                    RowItem(
+                        title = "Нужно разрешение «Поверх других приложений»",
+                        subtitle = "Без него Android не даст показать подсветку на заблокированном экране",
+                        trailing = {
+                            TextButton(onClick = {
+                                context.startActivity(ai.nova.app.device.BackgroundLauncher.overlaySettings(context))
+                            }) { Text("Разрешить") }
+                        },
+                    )
+                }
             }
         }
         if (s.ttsEnabled) item(key = "reminder-speech") {
