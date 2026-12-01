@@ -162,6 +162,15 @@ class SystemAccess(private val context: Context) {
         if (code == 0 && !out.contains("Exception") && !out.contains("Error", ignoreCase = false)) out else null
     }.onFailure { Logger.w(TAG, "Команда не выполнена: $command", it) }.getOrNull()
 
+    /**
+     * Погасить экран через Shizuku. Обычному приложению Android это запрещает;
+     * если Shizuku не запущен, вернём false и экран останется включённым.
+     */
+    fun sleepScreen(): Boolean {
+        if (!shizukuGranted()) return false
+        return shell("input keyevent 223") != null
+    }
+
     fun shizukuDownload(): Intent =
         if (runCatching { context.packageManager.getPackageInfo("com.android.vending", 0) }.isSuccess) {
             Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$SHIZUKU_PACKAGE"))

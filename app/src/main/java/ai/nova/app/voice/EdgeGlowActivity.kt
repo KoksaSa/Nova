@@ -41,6 +41,11 @@ class EdgeGlowActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // «Стоп» мог прозвучать, пока окно запускалось: не будим экран зря.
+        if (!container.edgeGlow.active.value) {
+            finish()
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -59,7 +64,13 @@ class EdgeGlowActivity : ComponentActivity() {
         setContent {
             val s by container.settings.settings.collectAsStateWithLifecycle()
             NovaTheme(s.themeMode, s.dynamicColor, s.accent) {
-                EdgeGlow(container = container, onFinish = { finish() })
+                EdgeGlow(
+                    container = container,
+                    onFinish = {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        finish()
+                    },
+                )
             }
         }
     }

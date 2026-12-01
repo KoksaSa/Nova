@@ -19,7 +19,9 @@ import ai.nova.app.NovaApp
 import ai.nova.app.R
 import ai.nova.app.reminders.Notifications
 import ai.nova.app.ui.MainActivity
+import ai.nova.core.assistant.GlobalAction
 import ai.nova.core.assistant.InputSource
+import ai.nova.core.assistant.LocalCommandParser
 import ai.nova.core.nlp.WakeWordMatcher
 import ai.nova.core.util.Logger
 import kotlinx.coroutines.Dispatchers
@@ -153,7 +155,10 @@ class WakeWordService : LifecycleService() {
                     followUps = 0
                     val match = matcher.match(text)
                     when {
-                        match != null && match.command.split(" ").count { it.isNotBlank() } >= 1 -> dispatch(match.command)
+                        match != null && match.command.split(" ").count { it.isNotBlank() } >= 1 -> {
+                            val command = match.command
+                            if (endsByVoice(command)) stopCommandMode() else dispatch(command)
+                        }
                         // Экран погас или заблокирован — окна ассистента не видно: отвечаем голосом «Слушаю».
                         match != null || matcher.containsWakeWord(text) -> {
                             val visible = screenVisible()
@@ -161,7 +166,10 @@ class WakeWordService : LifecycleService() {
                         }
                     }
                 }
-                Mode.COMMAND -> dispatch(matcher.match(text)?.command?.ifBlank { null } ?: text)
+                Mode.COMMAND -> {
+                    val command = matcher.match(text)?.command?.ifBlank { null } ?: text
+                    if (endsByVoice(command)) stopCommandMode() else dispatch(command)
+                }
                 Mode.PROCESSING -> if (StopWords.isStop(text, matcherName)) userStopped()
             }
         }
@@ -189,6 +197,7 @@ class WakeWordService : LifecycleService() {
 
     private fun enterCommandMode(announce: Boolean = false) {
         mode = Mode.COMMAND
+        stoppedByUser = false
         commandDeadline = System.currentTimeMillis() + COMMAND_WINDOW_MS
         updateNotification(getString(R.string.wake_command))
         container.edgeGlow.showIfNeeded()
@@ -220,8 +229,42 @@ class WakeWordService : LifecycleService() {
     private fun userStopped() {
         if (stoppedByUser) return
         stoppedByUser = true
+        val glowWasOn = container.edgeGlow.active.value
         container.edgeGlow.hide()
+        if (glowWasOn) turnScreenOff()
         container.voice.stop()
+    }
+
+    /** Стоп/«пока» в режиме ожидания команды: прекращаем диалог и гасим экран. */
+    private fun stopCommandMode() {
+        if (stoppedByUser) return
+        stoppedByUser = true
+        val glowWasOn = container.edgeGlow.active.value
+        container.edgeGlow.hide()
+        if (glowWasOn) turnScreenOff()
+        container.voice.stop()
+        backToWaiting()
+    }
+
+    private fun endsByVoice(text: String): Boolean =
+        StopWords.isStop(text, matcherName) || LocalCommandParser.isDialogEnd(text)
+
+    /**
+     * Погасить экран после «стоп». Обычному приложению Android это запрещает:
+     * сначала пробуем спецвозможности Нова, затем Shizuku. Если нет ни того, ни другого —
+     * экран останется включённым, но рамка уже погашена.
+     */
+    private fun turnScreenOff() {
+        container.appScope.launch {
+            // Даём окну подсветки погасить KEEP_SCREEN_ON, иначе экран может не уснуть.
+            delay(350)
+            val locked = runCatching {
+                ai.nova.app.device.NovaAccessibilityService.perform(GlobalAction.LOCK)
+            }.getOrNull()
+            if (locked != true) {
+                withContext(Dispatchers.IO) { runCatching { container.systemAccess.sleepScreen() } }
+            }
+        }
     }
 
     private fun dispatch(command: String) {
@@ -266,6 +309,7 @@ class WakeWordService : LifecycleService() {
     private fun backToWaiting() {
         mode = Mode.WAITING
         followUps = 0
+        stoppedByUser = false
         container.edgeGlow.hide()
         lifecycleScope.launch { container.voice.endDialog() }
         updateNotification(getString(R.string.wake_listening, container.settings.settings.value.assistantName))

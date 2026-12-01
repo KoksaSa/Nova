@@ -79,6 +79,9 @@ internal fun VoiceSpeechPage(c: AppContainer, onBack: () -> Unit) {
     var voices by remember { mutableStateOf<List<AndroidTtsProvider.VoiceOption>?>(null) }
     var engines by remember { mutableStateOf<List<AndroidTtsProvider.EngineOption>>(emptyList()) }
     val overlayAllowed = remember(resume, s.edgeGlow) { Settings.canDrawOverlays(context) }
+    val canSleepScreen = remember(resume, s.edgeGlow) {
+        ai.nova.app.device.NovaAccessibilityService.isEnabled || c.systemAccess.shizukuGranted()
+    }
     // Синтезатор телефона проверяем, только если он сейчас говорит или открыт «Дополнительно».
     LaunchedEffect(s.ttsEngine, resume, advanced, systemMode) {
         if (systemMode || advanced) { voices = null; c.tts.recheck(); engines = c.tts.engines(); voices = c.tts.russianVoices() }
@@ -136,6 +139,13 @@ internal fun VoiceSpeechPage(c: AppContainer, onBack: () -> Unit) {
                         },
                     )
                 }
+            }
+            if (s.edgeGlow && !canSleepScreen) {
+                Hint(
+                    "После «стоп» экран погаснет только при включённых спецвозможностях Нова или Shizuku — " +
+                        "Android не даёт обычному приложению погасить экран. Иначе рамка просто исчезнет.",
+                    Modifier.padding(top = 4.dp),
+                )
             }
         }
         if (s.ttsEnabled) item(key = "reminder-speech") {
