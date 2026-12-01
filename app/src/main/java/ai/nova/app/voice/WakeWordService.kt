@@ -153,10 +153,7 @@ class WakeWordService : LifecycleService() {
                     followUps = 0
                     val match = matcher.match(text)
                     when {
-                        match != null && match.command.split(" ").count { it.isNotBlank() } >= 1 -> {
-                            container.edgeGlow.heard()
-                            dispatch(match.command)
-                        }
+                        match != null && match.command.split(" ").count { it.isNotBlank() } >= 1 -> dispatch(match.command)
                         // Экран погас или заблокирован — окна ассистента не видно: отвечаем голосом «Слушаю».
                         match != null || matcher.containsWakeWord(text) -> {
                             val visible = screenVisible()
@@ -194,7 +191,7 @@ class WakeWordService : LifecycleService() {
         mode = Mode.COMMAND
         commandDeadline = System.currentTimeMillis() + COMMAND_WINDOW_MS
         updateNotification(getString(R.string.wake_command))
-        container.edgeGlow.heard()
+        container.edgeGlow.showIfNeeded()
         if (announce) sayListening() else beep()
     }
 

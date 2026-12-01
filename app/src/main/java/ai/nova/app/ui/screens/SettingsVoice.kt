@@ -121,7 +121,7 @@ internal fun VoiceSpeechPage(c: AppContainer, onBack: () -> Unit) {
             Group {
                 SwitchItem(
                     "Подсветка краёв экрана",
-                    "Края коротко вспыхивают, когда ${s.assistantName} услышала обращение, и мягко мерцают, пока она думает. Только на заблокированном экране; экран на это время включится",
+                    "Края экрана светятся, пока ${s.assistantName} слушает, думает и отвечает. Только на заблокированном экране; экран на это время включится",
                     s.edgeGlow, icon = Icons.Rounded.LightMode,
                 ) { v -> scope.launch { c.settings.setEdgeGlow(v) } }
                 if (s.edgeGlow && !overlayAllowed) {

@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Подсветка краёв экрана: вспышка, когда Нова услышала обращение, и мерцание, пока думает.
+ * Подсветка краёв экрана, пока Нова слушает, думает и отвечает.
  *
  * Работает только на заблокированном/погашенном экране: там нет сферы и окна ассистента.
  * Показывается прозрачным окном [EdgeGlowActivity] поверх блокировки; для запуска из фона
@@ -29,19 +29,9 @@ class EdgeGlowController(
     private val _active = MutableStateFlow(false)
     val active: StateFlow<Boolean> = _active.asStateFlow()
 
-    /** Метка последнего «услышала»: по ней окно проигрывает короткую вспышку. */
-    private val _heardAt = MutableStateFlow(0L)
-    val heardAt: StateFlow<Long> = _heardAt.asStateFlow()
-
     @Volatile private var launched = false
     @Volatile private var wanted = false
     private val main = Handler(Looper.getMainLooper())
-
-    /** Короткая вспышка: Нова услышала обращение. */
-    fun heard() {
-        _heardAt.value = System.currentTimeMillis()
-        showIfNeeded()
-    }
 
     /** Включить подсветку, если она разрешена и экран заблокирован/погашен. */
     fun showIfNeeded() {
@@ -81,7 +71,6 @@ class EdgeGlowController(
     fun hide() {
         wanted = false
         _active.value = false
-        _heardAt.value = 0L
     }
 
     fun onActivityCreated() {
@@ -92,7 +81,6 @@ class EdgeGlowController(
         launched = false
         wanted = false
         _active.value = false
-        _heardAt.value = 0L
     }
 
     private fun isLockedOrScreenOff(): Boolean {
