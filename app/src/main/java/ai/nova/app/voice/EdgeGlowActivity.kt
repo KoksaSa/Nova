@@ -6,6 +6,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -20,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -33,8 +35,9 @@ import ai.nova.app.ui.theme.NovaTheme
 import kotlinx.coroutines.delay
 
 /**
- * Прозрачное окно поверх блокировки: по краям экрана бежит акцентная рамка, пока Нова
- * слушает, думает и отвечает. Окно не забирает касания, поэтому разблокировать телефон можно.
+ * Прозрачное окно поверх блокировки: короткая вспышка по краям, когда Нова услышала
+ * обращение, и мерцание, пока она думает. Пока отвечает — рамка не отвлекает.
+ * Окно не забирает касания, поэтому разблокировать телефон можно.
  */
 class EdgeGlowActivity : ComponentActivity() {
     private val container: AppContainer get() = (application as NovaApp).container
@@ -73,18 +76,41 @@ class EdgeGlowActivity : ComponentActivity() {
 @Composable
 private fun EdgeGlow(container: AppContainer, onFinish: () -> Unit) {
     val active by container.edgeGlow.active.collectAsState()
-    val fade by animateFloatAsState(if (active) 1f else 0f, tween(260), label = "edge-fade")
-    val pulse by rememberInfiniteTransition(label = "edge-glow").animateFloat(
-        0.55f, 1f,
-        infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "edge-pulse",
+    val heardAt by container.edgeGlow.heardAt.collectAsState()
+    val voice by container.voice.state.collectAsState()
+    val fade by animateFloatAsState(if (active) 1f else 0f, tween(220), label = "edge-fade")
+    val flash = remember { Animatable(0f) }
+    val blink by rememberInfiniteTransition(label = "edge-thinking").animateFloat(
+        0.15f, 0.95f,
+        infiniteRepeatable(tween(850, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "edge-blink",
     )
     val accent = MaterialTheme.colorScheme.primary
+
+    // «Услышала»: две короткие вспышки, потом рамка гаснет.
+    LaunchedEffect(heardAt) {
+        if (heardAt <= 0L) return@LaunchedEffect
+        flash.snapTo(0f)
+        repeat(2) {
+            flash.animateTo(1f, tween(130))
+            flash.animateTo(0.12f, tween(170))
+        }
+        flash.animateTo(0f, tween(220))
+    }
+
+    // Пока думает — мягко мерцает; во время ответа не отвлекает.
+    val alpha = when {
+        // Вспышку «услышала» не обрываем даже очень быстрым ответом.
+        flash.value > 0.01f -> flash.value
+        voice is VoiceState.Speaking -> 0f
+        voice is VoiceState.Thinking -> blink
+        else -> 0f
+    }
 
     // После ответа/«стоп» окно плавно гаснет и закрывается; страховка — две минуты.
     LaunchedEffect(active) {
         if (!active) {
-            delay(340)
+            delay(300)
             onFinish()
         }
     }
@@ -95,7 +121,7 @@ private fun EdgeGlow(container: AppContainer, onFinish: () -> Unit) {
 
     Canvas(Modifier.fillMaxSize()) {
         val corner = 30.dp.toPx()
-        val glow = fade * pulse
+        val glow = fade * alpha
         // Несколько полупрозрачных контуров дают мягкое свечение без размытия.
         for (i in 0..4) {
             val inset = (i * 2).dp.toPx()
