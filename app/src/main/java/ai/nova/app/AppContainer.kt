@@ -114,6 +114,8 @@ class AppContainer(private val context: Context) {
         val created = runCatching { dataKeys.unlock(id, password) }.getOrNull() ?: return false
         // Ключ появился впервые: старые записи в базе лежат открытым текстом — отправляем их заново.
         if (created) runCatching { store.markAllDirty() }
+        // Пароль введён вручную — это явный вход: устройство снова попадает в список аккаунта.
+        deviceIdentity()?.let { me -> runCatching { deviceRegistry.register(me) } }
         return true
     }
 
@@ -150,6 +152,51 @@ class AppContainer(private val context: Context) {
         syncScheduler.cancelAll()
         auth.signOut()
     }
+
+    // --- Устройства аккаунта ---
+
+    /** Список устройств, которые синхронизируются с этим аккаунтом, и время их последней связи. */
+    val deviceRegistry: ai.nova.core.sync.RemoteDeviceRegistry
+        get() = ai.nova.core.sync.RemoteDeviceRegistry(PostgrestRemote(http, supabaseConfig()) { force -> auth.accessToken(force) })
+
+    /** Постоянный id телефона и понятное имя — так устройство видно в списке на других устройствах. */
+    fun deviceIdentity(): ai.nova.core.sync.DeviceIdentity? {
+        if (auth.userId == null) return null
+        val id = secrets.get(KeystoreSecretStore.DEVICE_ID)
+            ?: java.util.UUID.randomUUID().toString().also { secrets.put(KeystoreSecretStore.DEVICE_ID, it) }
+        return ai.nova.core.sync.DeviceIdentity(id, deviceName(), "android")
+    }
+
+    private fun deviceName(): String {
+        val make = android.os.Build.MANUFACTURER.orEmpty().replaceFirstChar { it.uppercase() }
+        val model = android.os.Build.MODEL.orEmpty()
+        return listOf(make, model).filter { it.isNotBlank() }.joinToString(" ")
+            .ifBlank { "Телефон" }
+            .take(60)
+    }
+
+    /** Синхронизация, которая знает об устройствах: отвязанное устройство выходит из аккаунта. */
+    val deviceSync: ai.nova.core.sync.DeviceSync by lazy {
+        ai.nova.core.sync.DeviceSync(
+            engine = syncEngine,
+            devices = { deviceRegistry },
+            identity = { deviceIdentity() },
+            onRevoked = {
+                syncScheduler.cancelAll()
+                dataKeys.forget()
+                auth.signOut()
+            },
+        )
+    }
+
+    suspend fun syncNow(): ai.nova.core.sync.SyncReport = deviceSync.sync()
+
+    /** Устройства для показа: отвязанные в списке не нужны. */
+    suspend fun syncedDevices(): List<ai.nova.core.sync.SyncDevice> =
+        runCatching { deviceRegistry.list().filter { !it.revoked } }.getOrDefault(emptyList())
+
+    /** Отвязать устройство: при следующем обмене оно выйдет из аккаунта и забудет ключ. */
+    suspend fun unlinkDevice(id: String): Boolean = runCatching { deviceRegistry.revoke(id) }.isSuccess
 
     /** Удалить данные аккаунта из облака (локальные записи остаются) и выйти. */
     suspend fun deleteCloudData(): Result<Unit> = runCatching {
@@ -721,6 +768,8 @@ class AppContainer(private val context: Context) {
     fun onSignedIn() {
         // Ключ с прошлого входа на этом телефоне: синхронизация сможет расшифровать данные сразу.
         auth.userId?.let { dataKeys.restore(it) }
+        // Явный вход: устройство снова в списке аккаунта, даже если его отвязывали раньше.
+        deviceIdentity()?.let { me -> appScope.launch { runCatching { deviceRegistry.register(me) } } }
         syncScheduler.schedulePeriodic()
         syncScheduler.requestSoon(0)
     }

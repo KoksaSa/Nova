@@ -21,7 +21,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val c = (applicationContext as NovaApp).container
         c.awaitReady()
         if (c.auth.state.value !is AuthState.SignedIn) return Result.success()
-        val report = c.syncEngine.sync()
+        val report = c.syncNow()
         if (report.pulled > 0) c.rescheduleReminders()
         return when {
             report.ok -> Result.success()

@@ -221,6 +221,44 @@ begin
   exception when insufficient_privilege then null;
   end;
 end $$;
+-- 7. Устройства аккаунта: Алиса видит свои, Боб — только свои; отвязку нельзя снять
+--    отметкой о связи, а повторная привязка (delete + insert) возвращает устройство в список.
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"aaaaaaaa-0000-0000-0000-000000000001","role":"authenticated"}', true) \g /dev/null
+do $$
+begin
+  insert into public.sync_devices (id, name, platform, last_seen)
+  values ('dddddddd-0000-0000-0000-000000000001', 'Pixel 8', 'android', now());
+
+  -- Отметка о связи не должна переписывать чужие поля строки.
+  insert into public.sync_devices (id, name, platform, last_seen)
+  values ('dddddddd-0000-0000-0000-000000000002', 'DESKTOP-NOVA', 'windows', now())
+  on conflict (id) do update set name = excluded.name, platform = excluded.platform, last_seen = excluded.last_seen;
+  update public.sync_devices set revoked = true where id = 'dddddddd-0000-0000-0000-000000000002';
+
+  insert into public.sync_devices (id, name, platform, last_seen)
+  values ('dddddddd-0000-0000-0000-000000000002', 'DESKTOP-NOVA', 'windows', now())
+  on conflict (id) do update set name = excluded.name, platform = excluded.platform, last_seen = excluded.last_seen;
+
+  assert (select revoked from public.sync_devices where id = 'dddddddd-0000-0000-0000-000000000002'),
+    'отметка о связи сняла отвязку';
+  assert (select count(*) from public.sync_devices) = 2, 'Алиса видит не свои устройства';
+end $$;
+
+-- Повторная привязка: строка удаляется и создаётся заново — отвязки больше нет.
+delete from public.sync_devices where id = 'dddddddd-0000-0000-0000-000000000002';
+insert into public.sync_devices (id, name, platform, last_seen)
+values ('dddddddd-0000-0000-0000-000000000002', 'DESKTOP-NOVA', 'windows', now());
+do $$ begin
+  assert not (select revoked from public.sync_devices where id = 'dddddddd-0000-0000-0000-000000000002'),
+    'после повторной привязки устройство всё ещё отвязано';
+end $$;
+
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"bbbbbbbb-0000-0000-0000-000000000002","role":"authenticated"}', true) \g /dev/null
+do $$ begin
+  assert (select count(*) from public.sync_devices) = 0, 'Боб видит чужие устройства';
+end $$;
 commit;
 
 \echo 'RLS и серверные правила синхронизации: все проверки пройдены'

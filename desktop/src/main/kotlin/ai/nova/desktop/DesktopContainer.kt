@@ -316,8 +316,57 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         val created = runCatching { dataKeys.unlock(id, password) }.getOrNull() ?: return false
         // Ключ появился впервые: старые записи в базе лежат открытым текстом — отправляем их заново.
         if (created) runCatching { store.markAllDirty() }
+        // Пароль введён вручную — явный вход: устройство снова в списке аккаунта.
+        deviceIdentity()?.let { me -> runCatching { deviceRegistry.register(me) } }
         return true
     }
+
+    // --- Устройства аккаунта ---
+
+    /** Телефон и компьютеры, которые синхронизируются с аккаунтом. */
+    val deviceRegistry: ai.nova.core.sync.RemoteDeviceRegistry
+        get() = ai.nova.core.sync.RemoteDeviceRegistry(PostgrestRemote(http, supabase) { force -> auth.accessToken(force) })
+
+    /** Постоянный id компьютера и понятное имя: так он виден в списке на телефоне. */
+    fun deviceIdentity(): ai.nova.core.sync.DeviceIdentity? {
+        if (auth.userId == null) return null
+        val id = secrets.get(DEVICE_ID) ?: java.util.UUID.randomUUID().toString().also { secrets.put(DEVICE_ID, it) }
+        return ai.nova.core.sync.DeviceIdentity(id, deviceName(), platform())
+    }
+
+    private fun deviceName(): String {
+        val env = System.getenv("COMPUTERNAME") ?: System.getenv("HOSTNAME")
+        val host = env?.takeIf { it.isNotBlank() }
+            ?: runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull()
+        return host?.takeIf { it.isNotBlank() }?.take(60) ?: "Компьютер"
+    }
+
+    private fun platform(): String = when {
+        System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true) -> "windows"
+        System.getProperty("os.name").orEmpty().startsWith("Mac", ignoreCase = true) -> "macos"
+        else -> "linux"
+    }
+
+    private val deviceSync by lazy {
+        ai.nova.core.sync.DeviceSync(
+            engine = syncEngine,
+            devices = { deviceRegistry },
+            identity = { deviceIdentity() },
+            onRevoked = {
+                pairing.cancel()
+                Logger.w("Sync", "Устройство отвязано от аккаунта — выходим и забываем ключ")
+                dataKeys.forget()
+                auth.signOut()
+            },
+        )
+    }
+
+    /** Устройства для показа: отвязанные в списке не нужны. */
+    suspend fun syncedDevices(): List<ai.nova.core.sync.SyncDevice> =
+        runCatching { deviceRegistry.list().filter { !it.revoked } }.getOrDefault(emptyList())
+
+    /** Отвязать устройство: при следующем обмене оно выйдет из аккаунта и забудет ключ. */
+    suspend fun unlinkDevice(id: String): Boolean = runCatching { deviceRegistry.revoke(id) }.isSuccess
 
     private val profile = DesktopProfile(settings)
 
@@ -345,13 +394,17 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         auth = auth,
         scope = scope,
         onKey = { key -> auth.userId?.let { dataKeys.adopt(it, key) } },
-        onLinked = { syncNow() },
+        onLinked = {
+            // Явная связка: компьютер снова в списке аккаунта, даже если его отвязывали.
+            deviceIdentity()?.let { me -> runCatching { deviceRegistry.register(me) } }
+            syncNow()
+        },
     )
 
     /** Синхронизировать вручную (кнопка в «Аккаунте») или сразу после связки. */
     suspend fun syncNow() {
         if (auth.userId == null) return
-        syncEngine.sync().let { report ->
+        deviceSync.sync().let { report ->
             when {
                 report.ok -> Logger.i("Sync", "Обмен с сервером: получено ${report.pulled}, отправлено ${report.pushed}")
                 report.offline -> Logger.w("Sync", "Нет связи с сервером: ${report.error}")
@@ -400,6 +453,9 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
     companion object {
         /** Как часто подтягивать изменения с телефона, пока окно открыто. */
         private const val SYNC_PERIOD_MS = 10 * 60 * 1000L
+
+        /** Постоянный id этого компьютера в списке устройств аккаунта. */
+        private const val DEVICE_ID = "sync_device_id"
 
         /** %APPDATA%\Nova на Windows, ~/.nova на остальных системах. */
         fun defaultDataDir(): File {

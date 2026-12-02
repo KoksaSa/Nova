@@ -51,6 +51,10 @@ internal fun AccountSection(c: DesktopContainer) {
     val sync by c.syncStatus.collectAsState()
     val pairing by c.pairing.state.collectAsState()
     val scope = rememberCoroutineScope()
+    var devices by remember { mutableStateOf<List<ai.nova.core.sync.SyncDevice>>(emptyList()) }
+    var unlinking by remember { mutableStateOf<String?>(null) }
+    val me = remember { c.deviceIdentity() }
+    LaunchedEffect(auth, sync) { devices = c.syncedDevices() }
 
     when (val state = auth) {
         is AuthState.SignedIn -> {
@@ -114,6 +118,48 @@ internal fun AccountSection(c: DesktopContainer) {
                         modifier = Modifier.padding(top = 10.dp),
                     )
                 }
+                Panel {
+                    SectionLabel("Устройства")
+                    if (devices.isEmpty()) {
+                        Text(
+                            "Пока только этот компьютер. Список обновится после обмена с сервером.",
+                            style = MaterialTheme.typography.bodySmall.copy(color = palette.muted),
+                        )
+                    } else {
+                        devices.forEach { d ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${d.name.ifBlank { if (d.platform == "windows") "Компьютер" else "Устройство" }} · ${seenText(d.lastSeen)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (d.id == me?.id) {
+                                    Text("это устройство", style = MaterialTheme.typography.bodySmall.copy(color = palette.faint))
+                                } else {
+                                    GhostButton(
+                                        if (unlinking == d.id) "Отвязываю…" else "Отвязать",
+                                        {
+                                            scope.launch {
+                                                unlinking = d.id
+                                                c.unlinkDevice(d.id)
+                                                devices = c.syncedDevices()
+                                                unlinking = null
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            "Отвязанное устройство выйдет из аккаунта при следующем обмене и забудет ключ.",
+                            style = MaterialTheme.typography.bodySmall.copy(color = palette.faint),
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
             }
         }
         else -> {
@@ -151,6 +197,18 @@ internal fun AccountSection(c: DesktopContainer) {
             }
         }
     }
+}
+
+/** Время последней связи устройства: сегодня — часы, раньше — день и часы. */
+private fun seenText(at: Instant?): String {
+    if (at == null) return "—"
+    val zoned = at.atZone(ZoneId.systemDefault())
+    val format = if (zoned.toLocalDate() == java.time.LocalDate.now()) {
+        DateTimeFormatter.ofPattern("HH:mm")
+    } else {
+        DateTimeFormatter.ofPattern("d MMM, HH:mm", java.util.Locale("ru"))
+    }
+    return format.format(zoned)
 }
 
 /** QR с кодом связки, сам код крупным шрифтом и обратный отсчёт до смены кода. */

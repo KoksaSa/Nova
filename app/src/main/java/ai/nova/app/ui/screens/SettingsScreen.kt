@@ -111,6 +111,7 @@ import ai.nova.app.ui.components.Hint
 import ai.nova.app.ui.components.NovaField
 import ai.nova.app.ui.components.NovaScreen
 import ai.nova.app.ui.components.MoreToggle
+import ai.nova.app.ui.components.Pill
 import ai.nova.app.ui.components.Pills
 import ai.nova.app.ui.components.PrimaryButton
 import ai.nova.app.ui.components.PromptDialog
@@ -128,6 +129,8 @@ import ai.nova.core.ai.AIProviderType
 import ai.nova.core.auth.AuthState
 import ai.nova.core.sync.SyncStatus
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import ai.nova.app.ui.components.captionStyle
@@ -496,6 +499,18 @@ private fun AccentSwatch(a: AccentColor, selected: Boolean, onClick: () -> Unit)
 
 // ------------------------------------------------------------------ Аккаунт
 
+/** Время последней связи устройства: сегодня — часы, раньше — день и часы. */
+private fun syncTime(at: Instant?): String {
+    if (at == null) return "—"
+    val zoned = at.atZone(ZoneId.systemDefault())
+    val format = if (zoned.toLocalDate() == LocalDate.now()) {
+        DateTimeFormatter.ofPattern("HH:mm")
+    } else {
+        DateTimeFormatter.ofPattern("d MMM, HH:mm", java.util.Locale("ru"))
+    }
+    return format.format(zoned)
+}
+
 @Composable
 private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> Unit) {
     val auth by c.auth.state.collectAsStateWithLifecycle()
@@ -503,7 +518,13 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
     val scope = rememberCoroutineScope()
     var pending by remember { mutableIntStateOf(0) }
     var refresh by remember { mutableIntStateOf(0) }
-    LaunchedEffect(sync, refresh) { pending = c.store.pendingChanges() }
+    var devices by remember { mutableStateOf<List<ai.nova.core.sync.SyncDevice>?>(null) }
+    var unlinking by remember { mutableStateOf<String?>(null) }
+    val me = remember { c.deviceIdentity() }
+    LaunchedEffect(sync, refresh) {
+        pending = c.store.pendingChanges()
+        devices = c.syncedDevices()
+    }
     var confirmOut by remember { mutableStateOf(false) }
     var outError by remember { mutableStateOf<String?>(null) }
     var advancedServer by rememberSaveable { mutableStateOf(false) }
@@ -529,9 +550,6 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
                     Group(Modifier.padding(top = 4.dp)) {
                         ValueItem("Аккаунт", a.email)
                         GroupDivider()
-                        // Куда именно уходят записи: адрес сервера без протокола, чтобы был понятен владелец базы.
-                        ValueItem("Синхронизация с", c.supabaseConfig().url.removePrefix("https://").removeSuffix("/"))
-                        GroupDivider()
                         ValueItem("Ключ шифрования", if (unlocked) "на этом устройстве ✓" else "нужен пароль", onClick = {
                             if (!unlocked) { keyPrompt = true; keyError = null }
                         })
@@ -551,6 +569,43 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
                         Hint("Записи в базе зашифрованы ключом, которого нет на сервере. Введите пароль аккаунта, чтобы развернуть ключ на этом устройстве.")
                         PrimaryButton("Ввести пароль", { keyPrompt = true; keyError = null }, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth())
                     }
+                    SectionLabel("Устройства")
+                    Group(Modifier.padding(top = 2.dp)) {
+                        val list = devices
+                        when {
+                            list == null -> RowItem(title = "Загружаю список…")
+                            list.isEmpty() -> RowItem(
+                                title = c.deviceIdentity()?.name ?: "Это устройство",
+                                subtitle = "Пока только оно: список пополнится после обмена с сервером",
+                                trailing = { Text("это устройство", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            )
+                            else -> list.forEachIndexed { index, d ->
+                                if (index > 0) GroupDivider()
+                                RowItem(
+                                    title = "${d.name.ifBlank { if (d.platform == "windows") "Компьютер" else "Устройство" }} · ${syncTime(d.lastSeen)}",
+                                    trailing = if (d.id == me?.id) {
+                                        { Text("это устройство", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                    } else {
+                                        {
+                                            Pill(
+                                                text = if (unlinking == d.id) "Отвязываю…" else "Отвязать",
+                                                color = MaterialTheme.colorScheme.error,
+                                                onClick = if (unlinking == null) ({
+                                                    scope.launch {
+                                                        unlinking = d.id
+                                                        c.unlinkDevice(d.id)
+                                                        devices = c.syncedDevices()
+                                                        unlinking = null
+                                                    }
+                                                }) else null,
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Hint("Отвязанное устройство выйдет из аккаунта при следующем обмене и забудет ключ. Записи на телефоне остаются.")
                     Group(Modifier.padding(top = 12.dp)) {
                         RowItem(
                             title = "Подключить компьютер",
@@ -560,7 +615,7 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
                         )
                     }
                     Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PrimaryButton("Синхронизировать", { scope.launch { c.syncEngine.sync(); c.rescheduleReminders(); refresh++ } }, enabled = sync !is SyncStatus.Running)
+                        PrimaryButton("Синхронизировать", { scope.launch { c.syncNow(); c.rescheduleReminders(); refresh++ } }, enabled = sync !is SyncStatus.Running)
                         SecondaryButton("Выйти", { confirmOut = true })
                     }
                     SectionLabel("Управление синхронизацией")

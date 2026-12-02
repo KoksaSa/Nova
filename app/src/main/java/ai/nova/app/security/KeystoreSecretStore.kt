@@ -123,5 +123,7 @@ class KeystoreSecretStore(context: Context) {
         const val SHEETS_TOKEN = "sheets_token"
         /** Ключ шифрования данных аккаунта: в базе лежит только шифротекст, ключ — здесь. */
         fun dataKey(accountId: String) = "data_key_$accountId"
+        /** Постоянный id этого устройства в списке устройств аккаунта. */
+        const val DEVICE_ID = "sync_device_id"
     }
 }

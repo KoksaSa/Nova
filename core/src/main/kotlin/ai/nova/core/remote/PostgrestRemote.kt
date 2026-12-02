@@ -4,6 +4,7 @@ import ai.nova.core.data.NovaJson
 import ai.nova.core.util.Redactor
 import io.ktor.client.HttpClient
 import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
@@ -32,6 +33,10 @@ interface RemoteDataSource {
      */
     suspend fun fetchChanges(table: String, since: Instant?, afterId: String?, limit: Int): List<JsonObject>
     suspend fun fetchSingle(table: String): JsonObject?
+    /** Удалить строку по id (например, запись об устройстве при повторной привязке). */
+    suspend fun delete(table: String, id: String) {
+        throw UnsupportedOperationException("Удаление строк не поддерживается: $table")
+    }
 }
 
 sealed class RemoteException(message: String) : Exception(message) {
@@ -88,6 +93,16 @@ class PostgrestRemote(
             }
         }
         return NovaJson.parseToJsonElement(response.bodyAsText()).jsonArray.firstOrNull()?.jsonObject
+    }
+
+    override suspend fun delete(table: String, id: String) {
+        request { t ->
+            http.delete("${config.url}/rest/v1/$table") {
+                auth(t)
+                parameter("id", "eq.$id")
+                header("Prefer", "return=minimal")
+            }
+        }
     }
 
     private fun HttpRequestBuilder.auth(token: String) {
