@@ -14,6 +14,7 @@ import ai.nova.core.shopping.ShoppingRanking
 import ai.nova.core.shopping.ShoppingSearchResult
 import ai.nova.core.util.Logger
 import ai.nova.core.util.TimeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URLEncoder
 import java.time.Duration
@@ -139,6 +140,7 @@ class ShoppingSkills(
         // Каталог может молчать: дольше таймаута не ждём — иначе «Думаю» висит, а человек не знает, что делать.
         val result = runCatching { withTimeoutOrNull(SEARCH_TIMEOUT_MS) { host.searchProducts(query) } }
             .getOrElse { e ->
+                if (e is CancellationException) throw e
                 Logger.w(TAG, "Поиск товаров не удался", e)
                 null
             } ?: ShoppingSearchResult(query = query, results = emptyList())

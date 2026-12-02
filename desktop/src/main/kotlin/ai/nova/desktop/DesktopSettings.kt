@@ -43,6 +43,10 @@ class DesktopSettings(private val file: File) {
         val novaVoice: String = "denis",
         /** Скорость встроенного голоса в процентах: 70…150. */
         val novaSpeed: Int = 100,
+        /** Микрофон для распознавания (id из [ai.nova.desktop.voice.AudioDevices]); пусто — как в системе. */
+        val microphone: String = "",
+        /** Колонки для ответов Нова; пусто — как в системе. */
+        val speaker: String = "",
         // --- Оформление
         /** Цвет Нова: nova, indigo, green… (как на телефоне). */
         val accent: String = "teal",
@@ -107,6 +111,8 @@ class DesktopSettings(private val file: File) {
             p["voiceMode"] = v.voiceMode
             p["novaVoice"] = v.novaVoice
             p["novaSpeed"] = v.novaSpeed.toString()
+            p["microphone"] = v.microphone
+            p["speaker"] = v.speaker
             p["accent"] = v.accent
             p["reminderPopup"] = v.reminderPopup.toString()
             p["reminderSound"] = v.reminderSound.toString()
@@ -149,6 +155,8 @@ class DesktopSettings(private val file: File) {
             voiceMode = p.getProperty("voiceMode")?.takeIf { it == "nova" || it == "windows" } ?: d.voiceMode,
             novaVoice = p.getProperty("novaVoice")?.ifBlank { null } ?: d.novaVoice,
             novaSpeed = p.getProperty("novaSpeed")?.toIntOrNull()?.coerceIn(70, 150) ?: d.novaSpeed,
+            microphone = p.getProperty("microphone").orEmpty(),
+            speaker = p.getProperty("speaker").orEmpty(),
             accent = p.getProperty("accent")?.ifBlank { null } ?: d.accent,
             reminderPopup = p.getProperty("reminderPopup")?.toBooleanStrictOrNull() ?: d.reminderPopup,
             reminderSound = p.getProperty("reminderSound")?.toBooleanStrictOrNull() ?: d.reminderSound,

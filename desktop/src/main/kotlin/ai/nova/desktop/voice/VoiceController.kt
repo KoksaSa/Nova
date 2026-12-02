@@ -42,12 +42,25 @@ class VoiceController(private val c: DesktopContainer) {
     val output = SpeechOutput()
     /** Встроенный русский «Голос Нова» — как на телефоне. */
     val nova = NovaVoice(c.dataDir)
+    /** Проигрывание синтеза Windows на выбранных колонках. */
+    private val speaker = PcmOutput { c.settings.value.speaker }
+
+    init { syncDevices() }
+
+    /** Микрофон и колонки из настроек: перечитываем перед каждым включением голоса. */
+    private fun syncDevices() {
+        val s = c.settings.value
+        input.deviceId = s.microphone
+        nova.outputDeviceId = s.speaker
+        output.playback = if (s.speaker.isBlank()) null else speaker
+    }
 
     /** Можно ли вообще говорить на этом компьютере. */
     val canSpeak: Boolean get() = nova.anyReady() || output.available
 
     /** Проговорить текст выбранным голосом и дождаться конца (блокирующий вызов, из фонового потока). */
     fun say(text: String) {
+        syncDevices()
         val s = c.settings.value
         val spoken = s.voiceMode == "nova" && nova.anyReady() && nova.speak(text, s.novaVoice, s.novaSpeed / 100f)
         if (!spoken) output.speak(text, s.voiceName, s.speechRate)
@@ -81,6 +94,7 @@ class VoiceController(private val c: DesktopContainer) {
 
     /** Подготовить заранее то, что уже есть на диске: синтезатор и (если модель на месте) распознавание. */
     fun warmUp() {
+        syncDevices()
         val s = c.settings.value
         if (!s.voiceReplies) return
         if (s.voiceMode == "nova" && nova.anyReady()) {
@@ -99,6 +113,7 @@ class VoiceController(private val c: DesktopContainer) {
 
     private fun start() {
         if (job?.isActive == true) return
+        syncDevices()
         interrupted = false
         errorJob?.cancel()
         job = c.scope.launch(Dispatchers.IO) {

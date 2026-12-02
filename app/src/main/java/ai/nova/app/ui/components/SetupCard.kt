@@ -127,9 +127,13 @@ fun SetupCard(c: AppContainer, name: String, onVisible: (Boolean) -> Unit = {}) 
     val settingsNow = c.settings.settings.collectAsStateWithLifecycle().value
     val ttsOn = settingsNow.ttsEnabled
     var needsVoice by remember { mutableStateOf(false) }
-    val voiceState by c.novaVoiceModels.state(settingsNow.novaVoice).collectAsStateWithLifecycle()
+    // Качаем голос под род имени: для «Новы» — женский, даже если в настройках ещё значение по умолчанию.
+    val voiceToGet = c.novaVoiceModels.forDownload(settingsNow.novaVoice, ai.nova.core.nlp.Gender.ofAssistant(name))
+    val voiceState by c.novaVoiceModels.state(voiceToGet).collectAsStateWithLifecycle()
     LaunchedEffect(tick, ttsOn, settingsNow.voiceMode, voiceState) {
-        needsVoice = ttsOn && runCatching { c.speech.needsNovaVoice() }.getOrDefault(false)
+        // Голос Нова нужен и тому, кто им уже пользовался: убранный любительский голос заменяем официальным.
+        val lostVoice = c.novaVoiceModels.hasRetiredFiles() && !c.novaVoiceModels.anyReady()
+        needsVoice = ttsOn && (lostVoice || runCatching { c.speech.needsNovaVoice() }.getOrDefault(false))
     }
     val voiceStep = if (needsVoice) {
         val progress = when (val st = voiceState) {
@@ -143,8 +147,10 @@ fun SetupCard(c: AppContainer, name: String, onVisible: (Boolean) -> Unit = {}) 
             "Синтезатор речи этого телефона не говорит по-русски как надо. Встроенный голос скачается один раз и будет работать без интернета.",
         ) {
             scope.launch {
-                if (c.novaVoiceModels.download(settingsNow.novaVoice)) {
+                if (c.novaVoiceModels.download(voiceToGet)) {
+                    if (voiceToGet != settingsNow.novaVoice) c.settings.setNovaVoice(voiceToGet)
                     if (settingsNow.voiceMode == "system") c.settings.setVoiceMode("auto")
+                    c.novaVoiceModels.pruneRetired()
                     needsVoice = false
                     c.novaVoice.speak("Привет! Я $name. Теперь я говорю по-русски.")
                 }

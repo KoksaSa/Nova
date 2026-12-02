@@ -29,6 +29,9 @@ class SpeechInput(private val dataDir: File) {
         data class Failed(val message: String) : ModelState
     }
 
+    /** Выбранный микрофон (id из [AudioDevices]); пусто — устройство по умолчанию. */
+    @Volatile var deviceId: String = ""
+
     @Volatile private var model: Model? = null
     @Volatile private var stopRequested = false
 
@@ -38,7 +41,11 @@ class SpeechInput(private val dataDir: File) {
 
     fun modelDir(): File? = bundled() ?: downloaded.takeIf(::complete)
 
-    fun hasMicrophone(): Boolean = runCatching { AudioSystem.isLineSupported(javax.sound.sampled.DataLine.Info(TargetDataLine::class.java, FORMAT)) }.getOrDefault(false)
+    fun hasMicrophone(): Boolean = if (deviceId.isBlank()) {
+        runCatching { AudioSystem.isLineSupported(javax.sound.sampled.DataLine.Info(TargetDataLine::class.java, FORMAT)) }.getOrDefault(false)
+    } else {
+        AudioDevices.inputs().any { it.id == deviceId }
+    }
 
     /** Скачивает модель (~45 МБ) с сайта Vosk, если её нет ни в установщике, ни в папке данных. */
     fun ensureModel(progress: (Int) -> Unit): Boolean {
@@ -112,8 +119,7 @@ class SpeechInput(private val dataDir: File) {
     fun listen(onPartial: (String, Float) -> Unit): String {
         val m = loadModel() ?: throw IllegalStateException("Модель речи не установлена")
         stopRequested = false
-        val line = AudioSystem.getTargetDataLine(FORMAT)
-        line.open(FORMAT, RATE / 5 * 2)
+        val line = AudioDevices.openCapture(deviceId, FORMAT)
         val text = StringBuilder()
         Recognizer(m, RATE.toFloat()).use { rec ->
             line.start()
@@ -142,8 +148,9 @@ class SpeechInput(private val dataDir: File) {
         return text.toString().trim()
     }
 
-    private fun json(s: String?, key: String): String =
-        runCatching { NovaJson.parseToJsonElement(s ?: "").jsonObject[key]?.jsonPrimitive?.contentOrNull.orEmpty() }.getOrDefault("").trim()
+    private fun json(s: String?, key: String): String = Mojibake.repair(
+        runCatching { NovaJson.parseToJsonElement(s ?: "").jsonObject[key]?.jsonPrimitive?.contentOrNull.orEmpty() }.getOrDefault("").trim(),
+    )
 
     private fun rms(buf: ByteArray, n: Int): Float {
         var sum = 0.0

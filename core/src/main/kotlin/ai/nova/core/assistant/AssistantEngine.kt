@@ -256,7 +256,7 @@ class AssistantEngine(
         }
         if (!dialog.repeating) {
             // Найденное (рецепт, статья) запоминаем: «запиши его в заметки» в следующей фразе.
-            reply.entity?.let { runCatching { agent?.remember(it) } }
+            reply.entity?.let { e -> runCatching { agent?.remember(e) }.onFailure { if (it is CancellationException) throw it } }
             record(text, reply)
             dialog.rememberReply(text, reply, time.now())
         }
@@ -1626,8 +1626,11 @@ class AssistantEngine(
         if (full.isEmpty()) return full
         runCatching { conversations.add(context.conversationId, MessageRole.ASSISTANT, full) }
             .onFailure { Logger.w(TAG, "Не удалось сохранить сводку в историю", it) }
-        dialog.lastReply = AssistantReply(full)
-        dialog.lastReplyAt = time.now()
+        // Под тем же локом, что и handle(): сводка приходит из фона и не должна перебить ответ посреди разговора.
+        mutex.withLock {
+            dialog.lastReply = AssistantReply(full)
+            dialog.lastReplyAt = time.now()
+        }
         return full
     }
 

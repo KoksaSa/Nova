@@ -1157,7 +1157,7 @@ class LocalCommandParser(private val dates: RuDateTimeParser = RuDateTimeParser(
             }
             return null
         }
-        val amount = tokens[amountIdx].number?.takeIf { it > 0 } ?: return null
+        val amount = tokens[amountIdx].number?.takeIf { it > 0 && it <= Money.MAX_AMOUNT } ?: return null
         val currencyNext = Money.currencyWords.containsKey(tokens.getOrNull(amountIdx + 1)?.norm)
         val desc = descriptionFrom(tokens, amountIdx)
         val categoryHit = ExpenseCategories.categorize(desc.ifEmpty { original }) != ExpenseCategories.OTHER

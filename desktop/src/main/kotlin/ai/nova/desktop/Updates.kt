@@ -32,7 +32,7 @@ class UpdateChecker(private val http: HttpClient) {
     val state: StateFlow<State> = _state
 
     /** Версия установленной программы; «dev» — запуск из исходников. */
-    val current: String = System.getProperty("jpackage.app-version")?.takeIf { it.isNotBlank() } ?: "dev"
+    val current: String = AppVersion.current
 
     suspend fun check() {
         _state.value = State.Checking

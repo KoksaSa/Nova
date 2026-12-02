@@ -9,12 +9,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
@@ -28,7 +28,6 @@ import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
 import ai.nova.core.util.Logger
 import ai.nova.desktop.ui.Accent
-import ai.nova.desktop.ui.NovaIcon
 import ai.nova.desktop.ui.ReminderPopups
 import ai.nova.desktop.ui.NovaTheme
 import ai.nova.desktop.ui.MainWindow
@@ -44,8 +43,12 @@ import javax.swing.JOptionPane
 import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
+    // Кириллица из Vosk: JNA по умолчанию раскодирует строки из C в ANSI-кодовой странице Windows
+    // (на русской системе — 1251), а модель отдаёт UTF-8. Отсюда были кракозябры в распознанной речи.
+    System.setProperty("jna.encoding", "UTF-8")
     val dataDir = DesktopContainer.defaultDataDir()
     val log = FileLogSink.install(dataDir)
+    Logger.i("App", "Нова ${AppVersion.current} запускается")
     // Повторный запуск (ярлык, автозагрузка) только показывает уже открытую Нова.
     val showRequests = MutableStateFlow(0)
     val instance = SingleInstance.acquire(dataDir) { showRequests.update { it + 1 } }
@@ -88,7 +91,8 @@ fun main(args: Array<String>) {
         // Тема системы читается внутри окна; окно напоминаний берёт её отсюда.
         var systemDarkNow by remember { mutableStateOf(true) }
         val tray = rememberTrayState()
-        val icon: Painter = rememberVectorPainter(NovaIcon)
+        // Значок тот же, что на телефоне: окно, панель задач, трей и установщик.
+        val icon: Painter = painterResource("icons/nova.png")
         val settings by c.settings.state.collectAsState()
         val initial = remember { c.settings.value }
         val windowState = rememberWindowState(
@@ -101,7 +105,7 @@ fun main(args: Array<String>) {
             // Напоминание: окно поверх всех программ со звуком (не зависит от уведомлений Windows) и уведомление в трее.
             ReminderTicker(c) { fired ->
                 if (c.settings.value.reminderPopup) c.alerts.show(fired.title, fired.text, fired.note, fired.routine)
-                else if (c.settings.value.reminderSound) ReminderAlerts.Chime.play()
+                else if (c.settings.value.reminderSound) ReminderAlerts.Chime.play(c.settings.value.speaker)
                 runCatching { tray.sendNotification(Notification(fired.title, fired.full, Notification.Type.Info)) }
             }.start()
             delay(3_000)

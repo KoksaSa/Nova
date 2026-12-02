@@ -264,7 +264,7 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
     val alerts = ReminderAlerts(this)
 
     /** Резервная копия — тот же формат, что на телефоне: копию с телефона можно восстановить здесь и наоборот. */
-    val backup = BackupService(store, DesktopBackupExtras(settings), System.getProperty("jpackage.app-version") ?: "dev")
+    val backup = BackupService(store, DesktopBackupExtras(settings), AppVersion.current)
 
     val updates = UpdateChecker(http)
 

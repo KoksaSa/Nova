@@ -307,9 +307,10 @@ class AndroidSkillHost(
     private fun pressPlay(delayMs: Long, packageName: String? = null) {
         main.postDelayed({
             if (RadioService.current != null) return@postDelayed
-            // Сначала просим играть саму сессию плеера: клавишу не все приложения слышат.
-            if (players.control(ai.nova.core.assistant.MediaAction.PLAY, packageName)) return@postDelayed
             val am = context.getSystemService(AudioManager::class.java) ?: return@postDelayed
+            // Сначала просим играть саму сессию плеера: клавишу не все приложения слышат.
+            // Команда transportControls не подтверждает запуск; если звук так и не пошёл, пробуем клавишу.
+            players.control(ai.nova.core.assistant.MediaAction.PLAY, packageName)
             // Что-то уже играет — второй раз не жмём: чужие плееры понимают эту клавишу как паузу.
             if (am.isMusicActive) return@postDelayed
             val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY)

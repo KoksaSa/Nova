@@ -62,7 +62,7 @@ object SpeechText {
             if (i > 0) sb.append(if (lines[i - 1].last() in ".:!?…;") " " else ". ")
             sb.append(listNumber(line))
         }
-        val spoken = sayNumbers(declineUnits(pronounce(sb.toString().replace(Regex("[«»]"), ""))))
+        val spoken = Yoficator.apply(sayNumbers(declineUnits(pronounce(sb.toString().replace(Regex("[«»]"), "")))))
             .replace(Regex("""\s{2,}"""), " ").trim()
         // Первое слово — с заглавной: после замены числа на слово («2026» → «две тысячи…») регистр теряется.
         return spoken.replaceFirstChar { if (it.isLowerCase()) it.uppercase() else it.toString() }

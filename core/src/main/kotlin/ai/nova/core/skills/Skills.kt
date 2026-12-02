@@ -535,7 +535,7 @@ class Skills(
         is SkillCommand.ShoppingCart -> shopping.cart(cmd.text)
         is SkillCommand.ShoppingMemory -> shopping.memory(cmd.forget)
         is SkillCommand.FactOfDay -> SkillOutcome.Say(
-            if (cmd.ofDay) "Факт дня: " + Trivia.FACTS[(time.today().toEpochDay() % Trivia.FACTS.size).toInt()]
+            if (cmd.ofDay) "Факт дня: " + Trivia.FACTS[Math.floorMod(time.today().toEpochDay(), Trivia.FACTS.size.toLong()).toInt()]
             else Trivia.FACTS.filter { it != lastFact }.random().also { lastFact = it },
         )
         }
@@ -968,7 +968,7 @@ class Skills(
         if (app != null && host.playInMusicApp("$label", app)) {
             return SkillOutcome.Say("Поставить лайк за вас приложение не разрешает, а песню «$label» в ${app.title} открыла — лайк нажмите там.")
         }
-        val played = track?.let { runCatching { host.playTrack(it) }.getOrDefault(false) } == true
+        val played = track?.let { runCatching { host.playTrack(it) }.getOrElse { e -> if (e is CancellationException) throw e; false } } == true
         return SkillOutcome.Say(
             if (played) "Лайк в приложении ставится вручную, но «$label» уже играет — нажмите сердечко в приложении."
             else "Лайк в музыкальном приложении я поставить не могу — это делает только само приложение. Скажу иначе: «включи песню $query».",

@@ -201,7 +201,8 @@ class GeoReceiver : BroadcastReceiver() {
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
-        Notifications.notifySafely(context, Notifications.GEO_BASE_ID + (id.hashCode() and 0x3f), n)
+        // 2048 номеров вместо 64: два геонапоминания подряд не затирали бы друг друга в шторке (диапазон до 3248 не пересекается с 5000+ у обычных напоминаний).
+        Notifications.notifySafely(context, Notifications.GEO_BASE_ID + (id.hashCode() and 0x7ff), n)
         geo.remove(id)
         // Геонапоминания показываются мимо ReminderReceiver.fire — озвучиваем по тем же настройкам.
         val app = context.applicationContext as? NovaApp ?: return

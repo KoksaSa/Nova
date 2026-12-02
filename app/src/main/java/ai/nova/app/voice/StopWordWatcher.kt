@@ -31,10 +31,24 @@ object StopWords {
 
     /** Вся фраза — команда остановки (имя ассистента и «пожалуйста» не мешают). */
     fun isStop(text: String, name: String = "нова"): Boolean {
-        val skip = setOf(RuTokenizer.normalize(name).trim(), "пожалуйста", "нова")
-        val words = RuTokenizer.normalize(text).split(' ', ',', '.', '!', '?').map { it.trim() }.filter { it.isNotEmpty() && it !in skip }
+        val words = words(text, name)
         if (words.isEmpty()) return false
         return words.joinToString(" ") in PHRASES || words.all { it in SINGLE }
+    }
+
+    /**
+     * Фраза заканчивается командой остановки: «…сегодня у вас стоп». Нужно, когда микрофон без эхоподавления
+     * слышит и ответ самой Нова — распознаватель копит её слова, и целиком фраза никогда не равна «стоп».
+     */
+    fun endsWithStop(text: String, name: String = "нова"): Boolean {
+        val words = words(text, name)
+        if (words.isEmpty()) return false
+        return words.takeLast(2).joinToString(" ") in PHRASES || words.last() in SINGLE
+    }
+
+    private fun words(text: String, name: String): List<String> {
+        val skip = setOf(RuTokenizer.normalize(name).trim(), "пожалуйста", "нова")
+        return RuTokenizer.normalize(text).split(' ', ',', '.', '!', '?').map { it.trim() }.filter { it.isNotEmpty() && it !in skip }
     }
 
     private val SINGLE = setOf("стоп", "стой", "хватит", "замолчи", "тихо", "молчи", "прекрати", "перестань", "остановись")
@@ -92,7 +106,6 @@ class StopWordWatcher(private val context: Context, private val engine: VoskEngi
             if (NoiseSuppressor.isAvailable()) ns = NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
             record.startRecording()
             val buffer = ShortArray(minBuf / 2)
-            var partial = ""
             var floor = 0.0
             var loudFrames = 0
             var lastVoiceAt = 0L
@@ -123,16 +136,12 @@ class StopWordWatcher(private val context: Context, private val engine: VoskEngi
                 val voiceHeard = now - lastVoiceAt <= VOICE_AFTER_MS
                 if (recognizer.acceptWaveForm(buffer, n)) {
                     if (voiceHeard && heardStop(recognizer.result)) return@withContext Interruption.STOP_WORD
-                    partial = ""
                 } else {
                     // Ждать конца фразы не нужно: слово распознаётся уже на лету.
-                    // Два одинаковых промежуточных результата подряд — это не случайный шум, останавливаем ответ.
+                    // Достаточно одного точного результата: громкость голоса и эхоподавление уже отсеяли шум и эхо.
                     val heard = partialText(recognizer.partialResult)
                     if (voiceHeard && heard.isNotEmpty() && StopWords.isStop(heard)) {
-                        if (heard == partial) return@withContext Interruption.STOP_WORD
-                        partial = heard
-                    } else {
-                        partial = ""
+                        return@withContext Interruption.STOP_WORD
                     }
                 }
             }
@@ -173,7 +182,7 @@ class StopWordWatcher(private val context: Context, private val engine: VoskEngi
 
     companion object {
         private const val TAG = "StopWord"
-        private const val MIN_CONFIDENCE = 0.85
+        private const val MIN_CONFIDENCE = 0.65
         /** Нижний порог речи: тише этого — шум комнаты, а не голос. */
         private const val MIN_RMS = 900.0
         /** Сколько кадров подряд должно быть громко: ~300 мс при кадре 40 мс. */

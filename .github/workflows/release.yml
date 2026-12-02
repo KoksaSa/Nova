@@ -204,13 +204,10 @@ jobs:
         run: ./gradlew --no-daemon "-Pnova.skipAndroid=true" :desktop:test
 
       # Версия установщика — версия релиза, иначе MSI не поставится поверх прошлой сборки.
+      # packageMsiRu собирает MSI отдельным вызовом jpackage: только так в установщик попадают
+      # русские окна (desktop/packaging/windows/ru-ru.wxl) и издатель aibro.
       - name: Build Windows installer
-        run: ./gradlew --no-daemon "-Pnova.skipAndroid=true" "-Pnova.desktopVersion=${{ steps.v.outputs.version }}" :desktop:packageMsi
-
-      - name: Installer logs
-        if: failure()
-        shell: bash
-        run: cat desktop/build/compose/logs/packageMsi/*.txt || true
+        run: ./gradlew --no-daemon "-Pnova.skipAndroid=true" "-Pnova.desktopVersion=${{ steps.v.outputs.version }}" :desktop:packageMsiRu
 
       - name: Package asset
         shell: bash

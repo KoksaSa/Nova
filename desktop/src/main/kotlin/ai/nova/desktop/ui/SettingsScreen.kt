@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -78,6 +79,8 @@ import ai.nova.desktop.DesktopSettings
 import ai.nova.desktop.UpdateChecker
 import ai.nova.desktop.llm.LocalLlm
 import ai.nova.desktop.llm.LocalModels
+import ai.nova.desktop.voice.AudioDevice
+import ai.nova.desktop.voice.AudioDevices
 import ai.nova.desktop.voice.NovaVoice
 import ai.nova.desktop.voice.SpeechOutput
 import kotlinx.coroutines.Dispatchers
@@ -233,6 +236,23 @@ private fun VoiceSection(c: DesktopContainer, s: DesktopSettings.Values) {
             ToggleRow("Отвечать голосом", "${s.assistantName} произносит ответы на голосовые вопросы", s.voiceReplies) { v -> c.settings.update { it.copy(voiceReplies = v) } }
             ToggleRow("Диалоговый режим", "Если ${s.assistantName} спросила — сразу слушаю ответ, нажимать не нужно", s.dialogMode) { v -> c.settings.update { it.copy(dialogMode = v) } }
             Hint("Микрофон — кнопка в чате или Ctrl+Пробел с любой вкладки. Речь распознаётся прямо на компьютере, без интернета.")
+        }
+        Panel {
+            SectionLabel("Устройства")
+            var devices by remember { mutableStateOf<Pair<List<AudioDevice>, List<AudioDevice>>?>(null) }
+            var refresh by remember { mutableStateOf(0) }
+            LaunchedEffect(refresh) { devices = withContext(Dispatchers.IO) { AudioDevices.inputs() to AudioDevices.outputs() } }
+            val list = devices
+            if (list == null) {
+                Text("Ищу микрофоны и колонки…", style = MaterialTheme.typography.bodySmall)
+            } else {
+                Text("Микрофон", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(bottom = 6.dp))
+                Dropdown(list.first.map { it.id to it.label }, s.microphone, { v -> c.settings.update { it.copy(microphone = v) } })
+                Text("Вывод звука", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
+                Dropdown(list.second.map { it.id to it.label }, s.speaker, { v -> c.settings.update { it.copy(speaker = v) } })
+                GhostButton("Обновить список", { refresh++ }, icon = Icons.Rounded.Refresh, modifier = Modifier.padding(top = 12.dp))
+            }
+            Hint("С «Системой по умолчанию» Нова сама переходит на наушники или гарнитуру, когда их подключают.")
         }
         Panel {
             SectionLabel("Чей голос")

@@ -140,8 +140,9 @@ class WakeWordService : LifecycleService() {
 
     private val listener = object : RecognitionListener {
         override fun onPartialResult(hypothesis: String?) {
-            // Пока Нова отвечает, микрофон слушает только «стоп».
-            if (mode == Mode.PROCESSING && StopWords.isStop(voskText(hypothesis, "partial"), matcherName)) userStopped()
+            // Пока Нова отвечает, микрофон слушает только «стоп». В промежуточный результат попадает и её собственный
+            // голос, поэтому смотрим на конец фразы: иначе «стоп» приходилось повторять, пока распознаватель не сбросится.
+            if (mode == Mode.PROCESSING && StopWords.endsWithStop(voskText(hypothesis, "partial"), matcherName)) userStopped()
         }
 
         override fun onResult(hypothesis: String?) {
@@ -161,7 +162,7 @@ class WakeWordService : LifecycleService() {
                     }
                 }
                 Mode.COMMAND -> dispatch(matcher.match(text)?.command?.ifBlank { null } ?: text)
-                Mode.PROCESSING -> if (StopWords.isStop(text, matcherName)) userStopped()
+                Mode.PROCESSING -> if (StopWords.endsWithStop(text, matcherName)) userStopped()
             }
         }
 
@@ -287,6 +288,7 @@ class WakeWordService : LifecycleService() {
             .setSmallIcon(R.drawable.ic_stat_nova)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(open)

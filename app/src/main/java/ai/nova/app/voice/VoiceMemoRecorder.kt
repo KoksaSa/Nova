@@ -82,49 +82,54 @@ class VoiceMemoRecorder(
 
     @SuppressLint("MissingPermission")
     private suspend fun record() {
-        val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, RATE))
-        if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); throw IllegalStateException("AudioRecord") }
         val stamp = LocalDateTime.now()
         val file = File(dir, "memo-" + stamp.format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".wav")
         val model = if (models.ensureReady()) vosk.model() else null
         val recognizer = model?.let { runCatching { Recognizer(it, RATE.toFloat()) }.getOrNull() }
+        // Микрофон занимаем в последнюю очередь: распаковка модели может длиться секунды, а сбой до записи не должен оставить AudioRecord открытым.
+        val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, RATE))
+        if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); recognizer?.close(); throw IllegalStateException("AudioRecord") }
         val text = StringBuilder()
         var bytes = 0L
-        RandomAccessFile(file, "rw").use { out ->
-            out.setLength(0)
-            out.write(ByteArray(44)) // заголовок допишем в конце, когда известна длина
-            val buf = ByteArray(RATE / 5 * 2) // 200 мс
-            rec.startRecording()
-            var silentMs = 0
-            var spoke = false
-            val started = System.currentTimeMillis()
-            try {
-                while (scope.isActive && !stopRequested) {
-                    val n = rec.read(buf, 0, buf.size)
-                    if (n <= 0) continue
-                    out.write(buf, 0, n)
-                    bytes += n
-                    val level = rms(buf, n)
-                    if (level > SPEECH_LEVEL) { spoke = true; silentMs = 0 } else silentMs += n / 2 * 1000 / RATE
-                    recognizer?.let { r ->
-                        if (r.acceptWaveForm(buf, n)) voskText(r.result, "text").takeIf { it.isNotEmpty() }?.let { text.append(it).append(' ') }
+        try {
+            RandomAccessFile(file, "rw").use { out ->
+                out.setLength(0)
+                out.write(ByteArray(44)) // заголовок допишем в конце, когда известна длина
+                val buf = ByteArray(RATE / 5 * 2) // 200 мс
+                var silentMs = 0
+                var spoke = false
+                val started = System.currentTimeMillis()
+                try {
+                    rec.startRecording()
+                    while (scope.isActive && !stopRequested) {
+                        val n = rec.read(buf, 0, buf.size)
+                        if (n <= 0) continue
+                        out.write(buf, 0, n)
+                        bytes += n
+                        val level = rms(buf, n)
+                        if (level > SPEECH_LEVEL) { spoke = true; silentMs = 0 } else silentMs += n / 2 * 1000 / RATE
+                        recognizer?.let { r ->
+                            if (r.acceptWaveForm(buf, n)) voskText(r.result, "text").takeIf { it.isNotEmpty() }?.let { text.append(it).append(' ') }
+                        }
+                        val partial = recognizer?.let { voskText(it.partialResult, "partial") }.orEmpty()
+                        val secs = ((System.currentTimeMillis() - started) / 1000).toInt()
+                        _state.value = State.Recording(secs, (level / 6000f).coerceIn(0f, 1f), (text.toString() + partial).trim())
+                        if (spoke && silentMs >= SILENCE_STOP_MS) break
+                        if (!spoke && secs >= NO_SPEECH_STOP_S) break
+                        if (secs >= MAX_SECONDS) break
                     }
-                    val partial = recognizer?.let { voskText(it.partialResult, "partial") }.orEmpty()
-                    val secs = ((System.currentTimeMillis() - started) / 1000).toInt()
-                    _state.value = State.Recording(secs, (level / 6000f).coerceIn(0f, 1f), (text.toString() + partial).trim())
-                    if (spoke && silentMs >= SILENCE_STOP_MS) break
-                    if (!spoke && secs >= NO_SPEECH_STOP_S) break
-                    if (secs >= MAX_SECONDS) break
+                } finally {
+                    runCatching { rec.stop() }
+                    rec.release()
                 }
-            } finally {
-                runCatching { rec.stop() }
-                rec.release()
+                writeHeader(out, bytes)
             }
-            writeHeader(out, bytes)
+            _state.value = State.Saving
+            recognizer?.let { r -> voskText(r.finalResult, "text").takeIf { it.isNotEmpty() }?.let { text.append(it) } }
+        } finally {
+            recognizer?.close()
         }
-        _state.value = State.Saving
-        recognizer?.let { r -> voskText(r.finalResult, "text").takeIf { it.isNotEmpty() }?.let { text.append(it) }; r.close() }
         val transcript = text.toString().trim().replaceFirstChar { it.uppercase() }
         if (bytes < RATE) { // меньше полсекунды — ничего не сказали
             file.delete()

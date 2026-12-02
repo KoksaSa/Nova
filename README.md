@@ -145,7 +145,12 @@ NOVA_VERSION_NAME=X.XX.X ./gradlew :app:assembleRelease
 
 # Клиент для Windows (MSI)
 ./gradlew -Pnova.skipAndroid=true :desktop:packageMsi
+# То же с русскими окнами установщика: MSI собирается отдельным вызовом jpackage с переводами
+./gradlew -Pnova.skipAndroid=true :desktop:packageMsiRu
 ```
+
+Версия Windows-клиента берётся из `APP_VERSION` в `app/build.gradle.kts` (общая с Android);
+номер релиза можно переопределить свойством `-Pnova.desktopVersion=X.Y.Z`.
 
 Полезные свойства Gradle: `-Pnova.skipAndroid=true` (не собирать Android), `-Pnova.skipDesktop=true`
 (не собирать Windows), `-Pnova.emulator=true` (добавить `x86_64`, чтобы работало на эмуляторе).

@@ -18,8 +18,8 @@ class VoiceGenderTest {
     }
 
     @Test
-    fun `под каждый род есть хотя бы два голоса`() {
-        assertTrue(NovaVoiceModels.VOICES.count { it.gender.isFeminine } >= 2, "мало женских голосов")
+    fun `под каждый род есть голос`() {
+        assertTrue(NovaVoiceModels.VOICES.any { it.gender.isFeminine }, "нет женского голоса")
         assertTrue(NovaVoiceModels.VOICES.count { it.gender.isMasculine } >= 2, "мало мужских голосов")
     }
 

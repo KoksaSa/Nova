@@ -417,11 +417,26 @@ class AppContainer(private val context: Context) {
         rate = { settings.settings.value.speechRate },
         pitch = { settings.settings.value.speechPitch },
         volume = { settings.settings.value.speechVolume },
+        customStress = { customStress },
+        gender = { ai.nova.core.nlp.Gender.ofAssistant(settings.settings.value.assistantName) },
     )
+
+    /** Свои ударения разбираются один раз на изменение настройки, а не на каждую фразу. */
+    private var customStressRaw: String? = null
+    private var customStressParsed: Map<String, String> = emptyMap()
+    private val customStress: Map<String, String>
+        get() {
+            val raw = settings.settings.value.speechStress
+            if (raw != customStressRaw) { customStressParsed = ai.nova.core.voice.Stress.parseCustom(raw); customStressRaw = raw }
+            return customStressParsed
+        }
     /** Кто озвучивает ответы: встроенный голос или проверенный синтезатор телефона. */
     init {
         // Если приложение закрыли во время приглушения музыки, возвращаем громкость на место.
         appScope.launch(kotlinx.coroutines.Dispatchers.IO) { ai.nova.app.media.MusicDucker.restoreStale(context) }
+        // Словари прошлых версий переезжают в пакеты уже скачанных голосов: без этого голос после
+        // обновления считался бы нескачанным и качал 65 МБ заново.
+        appScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { novaVoiceModels.migrateDicts() } }
     }
 
     val speech = ai.nova.app.voice.SpeechOutput(
@@ -576,8 +591,19 @@ class AppContainer(private val context: Context) {
             val unmetered = context.getSystemService(android.net.ConnectivityManager::class.java)?.let { cm ->
                 cm.activeNetwork != null && !cm.isActiveNetworkMetered
             } == true
-            if (s.ttsEnabled && unmetered && !novaVoiceModels.anyReady() && runCatching { speech.needsNovaVoice() }.getOrDefault(false)) {
-                novaVoiceModels.download(s.novaVoice)
+            val gender = ai.nova.core.nlp.Gender.ofAssistant(s.assistantName)
+            // Голоса прошлых версий, которых нет в каталоге («Соня», «Ася»): файлы удаляем, выбор переводим на подходящий.
+            val chosen = if (novaVoiceModels.isRetired(s.novaVoice)) novaVoiceModels.defaultFor(gender).id.also { settings.setNovaVoice(it) } else s.novaVoice
+            if (novaVoiceModels.anyReady()) novaVoiceModels.pruneRetired()
+            // Голос нужен, если по-русски говорить нечем — или человек уже пользовался голосом Нова, который мы убрали.
+            val wantsNova = novaVoiceModels.hasRetiredFiles() || runCatching { speech.needsNovaVoice() }.getOrDefault(false)
+            if (s.ttsEnabled && unmetered && !novaVoiceModels.anyReady() && wantsNova) {
+                // Голос — по роду имени ассистента, а не «что лежит в настройках по умолчанию».
+                val id = novaVoiceModels.forDownload(chosen, gender)
+                if (novaVoiceModels.download(id)) {
+                    if (id != chosen) settings.setNovaVoice(id)
+                    novaVoiceModels.pruneRetired()
+                }
             }
         }
     }

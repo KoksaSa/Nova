@@ -185,6 +185,8 @@ private fun SettingsRoot(c: AppContainer, open: (SettingsPage) -> Unit) {
     val resumeTick = rememberResumeTick()
     val isAssistant = remember(resumeTick) { isDefaultAssistant(context) }
     var guide by remember { mutableStateOf(false) }
+    // После смены имени сменился и голос — а голос с другим словарём заговорит только после перезапуска.
+    var restartVoice by remember { mutableStateOf<ai.nova.app.voice.NovaVoiceModels.Voice?>(null) }
     var edit by remember { mutableStateOf<String?>(null) }
     var placesTick by remember { mutableIntStateOf(0) }
     // Финансовый помощник: раздел виден, только если он стоит на телефоне (и подписан своим ключом).
@@ -192,6 +194,7 @@ private fun SettingsRoot(c: AppContainer, open: (SettingsPage) -> Unit) {
     var financeOn by remember { mutableStateOf(c.finance.enabled()) }
     LaunchedEffect(resumeTick) { finance = c.finance.status() }
     if (guide) AssistantGuideDialog(s.assistantName) { guide = false }
+    restartVoice?.let { v -> ai.nova.app.ui.screens.VoiceRestartDialog(v) { restartVoice = null } }
     when (edit) {
         "name" -> TextDialog(
             "Имя ассистента", s.assistantName,
@@ -204,6 +207,7 @@ private fun SettingsRoot(c: AppContainer, open: (SettingsPage) -> Unit) {
                 val gender = ai.nova.core.nlp.Gender.ofAssistant(v)
                 val voice = c.novaVoiceModels.defaultFor(gender).id
                 if (voice != c.settings.settings.value.novaVoice) c.settings.setNovaVoice(voice)
+                if (c.novaVoiceModels.isReady(voice) && c.novaVoice.needsRestart(voice)) restartVoice = c.novaVoiceModels.voice(voice)
                 if (WakeWordService.running) { WakeWordService.stop(context); WakeWordService.start(context) }
             }
         }

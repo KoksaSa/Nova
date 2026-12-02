@@ -63,8 +63,15 @@ class RuDateTimeParser {
         if (spec.offset != null && spec.time != null && spec.date != null && spec.recurrence == null) {
             return ZonedDateTime.of(spec.date, spec.time, zone).toInstant()
         }
-        if (spec.offset != null) return now.plus(spec.offset)
         val nowZ = now.atZone(zone)
+        if (spec.offset != null) {
+            // «через 3 дня», «через неделю» — то же местное время в нужный календарный день:
+            // сдвиг в минутах через перевод часов дал бы ошибку на час, а «через месяц» — не 30 дней ровно.
+            if (spec.date != null && spec.offset.toMinutes() % (24 * 60) == 0L) {
+                return ZonedDateTime.of(spec.date, nowZ.toLocalTime().truncatedTo(ChronoUnit.MINUTES), zone).toInstant()
+            }
+            return now.plus(spec.offset)
+        }
         spec.recurrence?.let { rule ->
             if (rule.frequency == Recurrence.Frequency.HOURLY && spec.time == null) {
                 // «каждый час» — первое срабатывание через интервал, а не прямо сейчас
@@ -230,6 +237,8 @@ class RuDateTimeParser {
             if (next.norm == "полчаса") return Match(2, spec.copy(offset = Duration.ofMinutes(30)))
             val lead = next.number ?: SOME_WORDS[next.norm]
             val (amount, unitIdx) = if (lead != null) lead to i + 2 else 1.0 to i + 1
+            // Отрицательное, дробное NaN или заведомо абсурдное число (> 100 лет в минутах) — не срок, а шум распознавания.
+            if (!(amount >= 0.0 && amount <= MAX_RELATIVE_AMOUNT)) return null
             val unit = at(unitIdx) ?: return null
             var minutes = when {
                 unit.startsWith("мин") -> amount
@@ -491,6 +500,8 @@ class RuDateTimeParser {
             "обеда" to LocalTime.of(12, 30), "вечера" to LocalTime.of(17, 30), "ночи" to LocalTime.of(22, 0), "утра" to LocalTime.of(8, 30),
         )
         private val SOME_WORDS = mapOf("несколько" to 3.0, "пару" to 2.0, "пара" to 2.0)
+        /** Верхняя граница числа в «через N …»: 100 лет в минутах. Больше — переполнение дат, а не реальный срок. */
+        private const val MAX_RELATIVE_AMOUNT = 100.0 * 365 * 24 * 60
         private val WEEK_SHIFT = linkedMapOf("позапрошл" to -2, "прошл" to -1, "следующ" to 1, "эт" to 0, "текущ" to 0)
         private val NOT_MINUTE_FOLLOWERS = setOf("дня", "дней", "день", "недели", "недель", "раз", "раза", "человек", "штук")
         private val RELATIVE_DAYS = mapOf("сегодня" to 0, "завтра" to 1, "послезавтра" to 2, "вчера" to -1, "позавчера" to -2)

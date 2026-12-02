@@ -201,8 +201,8 @@ class AuthManager(
     }
 
     suspend fun signOut() {
-        val current = session
-        setSession(null)
+        // Под той же блокировкой, что и обновление токена: иначе идущий refresh сохранил бы сессию обратно после выхода.
+        val current = mutex.withLock { session.also { setSession(null) } }
         if (current != null) clientProvider()?.signOut(current.accessToken)
     }
 
@@ -220,6 +220,8 @@ class AuthManager(
         val client = clientProvider() ?: return@withLock null
         try {
             val refreshed = client.refresh(current.refreshToken)
+            // Пока шёл запрос, могли выйти из аккаунта или войти заново — чужую сессию не перезаписываем.
+            if (session !== current) return@withLock session?.accessToken
             session = refreshed
             store.save(refreshed)
             refreshed.accessToken

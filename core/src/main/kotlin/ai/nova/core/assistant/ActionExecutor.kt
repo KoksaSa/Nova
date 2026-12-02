@@ -625,9 +625,13 @@ class ActionExecutor(
             is AssistantAction.DeleteRoutine -> {
                 val repo = routines ?: return error("Сценарии пока недоступны.")
                 val key = ai.nova.core.model.Routine.normalize(action.trigger)
-                val r = repo.all().firstOrNull { ai.nova.core.model.Routine.normalize(it.trigger) == key }
-                    ?: repo.all().firstOrNull { key in ai.nova.core.model.Routine.normalize(it.trigger) }
-                    ?: return error("Не нашла сценарий ${RuFormat.quote(action.trigger)}.")
+                val all = repo.all()
+                val partial = all.filter { key in ai.nova.core.model.Routine.normalize(it.trigger) }
+                val r = all.firstOrNull { ai.nova.core.model.Routine.normalize(it.trigger) == key }
+                    ?: partial.singleOrNull()
+                    // Под часть названия подходят несколько сценариев — не удаляем первый попавшийся.
+                    ?: if (partial.size > 1) return error("Таких сценариев несколько: ${partial.joinToString(", ") { RuFormat.quote(it.trigger) }}. Назовите точнее.")
+                    else return error("Не нашла сценарий ${RuFormat.quote(action.trigger)}.")
                 repo.delete(r.id)
                 val scheduled = ai.nova.core.model.Routine.SCHEDULE_PREFIX + r.trigger
                 reminders.all().filter { it.text.equals(scheduled, true) }.forEach { reminders.delete(it.id); scheduler.cancel(it.id) }

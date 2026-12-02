@@ -98,3 +98,23 @@ class RussianSpeechTest {
         assertTrue(spoken.contains("семьдесят процентов"), spoken)
     }
 }
+
+/** Ёфикатор: без «ё» синтезатор ставит ударение не туда («ещЕ», «идЕт»), омографы не трогаем. */
+class YoficatorTest {
+    @Test fun restoresYoInCommonWords() {
+        assertEquals("Ещё идёт дождь, ребёнок её ждёт", ai.nova.core.voice.Yoficator.apply("Еще идет дождь, ребенок ее ждет"))
+        assertEquals("ЕЩЁ", ai.nova.core.voice.Yoficator.apply("ЕЩЕ"))
+        assertEquals("Зелёный чай и чёрный кофе", ai.nova.core.voice.Yoficator.apply("Зеленый чай и черный кофе"))
+    }
+
+    @Test fun leavesHomographsAlone() {
+        val same = listOf("все готово", "узнаем завтра", "черта характера", "берет на голове", "небо чистое", "осел на землю")
+        for (s in same) assertEquals(s, ai.nova.core.voice.Yoficator.apply(s))
+        // Уже с «ё» — без изменений.
+        assertEquals("Её зовут Санька", ai.nova.core.voice.Yoficator.apply("Её зовут Санька"))
+    }
+
+    @Test fun appliedInSpokenText() {
+        assertEquals("Напоминание: ещё раз позвонить маме", SpeechText.forSpeech("Напоминание: еще раз позвонить маме"))
+    }
+}

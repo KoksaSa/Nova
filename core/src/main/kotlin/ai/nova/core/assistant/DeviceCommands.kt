@@ -203,22 +203,26 @@ object DevicePhrases {
         return DeviceCommand.SleepMode(true, a, b)
     }
 
-    /** Длительность: «5 минут», «1 час 20 минут», «90 секунд», «минуту». */
+    /** Длительность: «5 минут», «1 час 20 минут», «90 секунд», «минуту». Абсурдные числа (не влезают в Int) — не команда. */
     fun duration(text: String): Int? {
         val d = digitize(text)
-        var total = 0
+        var total = 0L
         var found = false
-        re("""(\d+(?:\.\d+)?)\s*(час|часа|часов|ч)\b""").find(d)?.let { total += (it.groupValues[1].toDouble() * 3600).toInt(); found = true }
-        re("""(\d+)\s*(минут|минуты|минуту|мин)\b""").find(d)?.let { total += it.groupValues[1].toInt() * 60; found = true }
-        re("""(\d+)\s*(секунд|секунды|секунду|сек)\b""").find(d)?.let { total += it.groupValues[1].toInt(); found = true }
+        re("""(\d+(?:\.\d+)?)\s*(час|часа|часов|ч)\b""").find(d)?.let { total += (it.groupValues[1].toDouble() * 3600).toLong(); found = true }
+        re("""(\d+)\s*(минут|минуты|минуту|мин)\b""").find(d)?.let { total += (it.groupValues[1].toLongOrNull() ?: return null) * 60; found = true }
+        re("""(\d+)\s*(секунд|секунды|секунду|сек)\b""").find(d)?.let { total += it.groupValues[1].toLongOrNull() ?: return null; found = true }
+        if (total > MAX_DURATION_SECONDS) return null
         if (!found) {
             when {
                 re("""\bминуту\b""").containsMatchIn(d) -> { total = 60; found = true }
                 re("""\bчас\b""").containsMatchIn(d) -> { total = 3600; found = true }
             }
         }
-        return total.takeIf { found && it > 0 }
+        return total.toInt().takeIf { found && it > 0 }
     }
+
+    /** Самый долгий таймер — год: больше в секундах не влезает в Int, да и таймером это уже не назвать. */
+    private const val MAX_DURATION_SECONDS = 366L * 24 * 3600
 
     /** «на пасту 8 минут» → «паста»: название таймера — слова, кроме длительности. */
     fun timerLabel(text: String): String {
@@ -385,7 +389,7 @@ object DevicePhrases {
 
         // Громкость.
         re("""^(?:сделай\s+)?(?:громкость|звук)\s+(?:на\s+)?(\d+)\s*(?:%|процент\w*)?$""").find(digitize(t))?.let {
-            return cmd(DeviceCommand.Volume(VolumeChange.SET, it.groupValues[1].toInt().coerceIn(0, 100)))
+            return cmd(DeviceCommand.Volume(VolumeChange.SET, (it.groupValues[1].toIntOrNull() ?: 100).coerceIn(0, 100)))
         }
         when {
             re("""^(?:сделай\s+)?(?:погромче|громче|прибавь\s+(?:звук|громкость)|увеличь\s+(?:звук|громкость))""").containsMatchIn(t) -> return cmd(DeviceCommand.Volume(VolumeChange.UP))
