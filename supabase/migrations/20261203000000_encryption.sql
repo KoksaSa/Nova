@@ -118,19 +118,16 @@ alter table public.device_links add column if not exists key_blob text;
 -- Старые версии функций: у claim изменился набор возвращаемых колонок (появился key_blob),
 -- а подтверждение теперь принимает ключ. Пересоздаём, иначе PostgREST не разберётся с перегрузками.
 do $$
+declare r record;
 begin
-  if exists (
-    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-     where n.nspname = 'public' and p.proname = 'device_link_claim'
-  ) then
-    execute 'drop function public.device_link_claim(text, text)';
-  end if;
-  if exists (
-    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-     where n.nspname = 'public' and p.proname = 'device_link_confirm' and p.pronargs = 2
-  ) then
-    execute 'drop function public.device_link_confirm(text, text)';
-  end if;
+  for r in
+    select p.oid::regprocedure as sig
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public'
+       and p.proname in ('device_link_claim', 'device_link_confirm')
+  loop
+    execute 'drop function ' || r.sig;
+  end loop;
 end;
 $$;
 create or replace function public.device_link_confirm(

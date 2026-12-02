@@ -39,19 +39,16 @@ revoke all on public.device_links from anon, authenticated;
 -- файлы повторно (проверка идемпотентности). Поэтому удаляем прежние версии, а не заменяем:
 -- у device_link_claim возвращаемый набор колонок со временем меняется, и replace упадёт.
 do $$
+declare r record;
 begin
-  if exists (
-    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-     where n.nspname = 'public' and p.proname = 'device_link_claim'
-  ) then
-    execute 'drop function public.device_link_claim(text, text)';
-  end if;
-  if exists (
-    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-     where n.nspname = 'public' and p.proname = 'device_link_confirm'
-  ) then
-    execute 'drop function public.device_link_confirm(text, text)';
-  end if;
+  for r in
+    select p.oid::regprocedure as sig
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public'
+       and p.proname in ('device_link_claim', 'device_link_confirm')
+  loop
+    execute 'drop function ' || r.sig;
+  end loop;
 end;
 $$;
 
