@@ -34,6 +34,18 @@ class CapabilitiesTest {
         assertFalse(reply.contains("Примеры команд"), reply)
     }
 
+    @Test fun menuUnderstandsTheWordsPeopleUse() {
+        // Так спрашивают на самом деле — в том числе о Нове в третьем лице.
+        listOf(
+            "что ты умеешь", "что умеет нова", "что умеет Нова?", "ну что ты умеешь?", "расскажи, что ты умеешь",
+            "скажи что ты умеешь", "что ты умеешь делать", "а что ты можешь", "какие у тебя возможности",
+            "какие ещё возможности", "твои возможности", "другие возможности", "помощь", "вернись к списку",
+        ).forEach { assertTrue(Capabilities.isMenuRequest(it), it) }
+        // А это — обычные просьбы: их не превращаем в рассказ о себе.
+        listOf("что ты можешь приготовить на ужин", "включи музыку", "расскажи про новости", "что может нова приготовить")
+            .forEach { assertFalse(Capabilities.isMenuRequest(it), it) }
+    }
+
     @Test fun detailsOnlyTheNamedCategory() {
         val search = plan("о твоих возможностях с поиском")!!.reply
         assertTrue(search.startsWith("Поиск."), search)
@@ -96,6 +108,8 @@ class CapabilitiesTest {
         val env = TestEnv()
         val menu = env.engine.handle("что ты умеешь").text
         assertTrue(menu.contains("О чём рассказать подробнее?"), menu)
+        // «Что умеет Нова?» — тот же ответ, а не поиск в интернете и не заметка.
+        assertTrue(env.engine.handle("что умеет нова").text.contains("О чём рассказать подробнее?"))
         val search = env.engine.handle("о твоих возможностях с поиском").text
         assertTrue(search.startsWith("Поиск"), search)
         assertFalse(search.contains("будильник"), search)
