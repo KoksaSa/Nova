@@ -142,7 +142,11 @@ class WakeWordService : LifecycleService() {
         override fun onPartialResult(hypothesis: String?) {
             // Пока Нова отвечает, микрофон слушает только «стоп». В промежуточный результат попадает и её собственный
             // голос, поэтому смотрим на конец фразы: иначе «стоп» приходилось повторять, пока распознаватель не сбросится.
-            if (mode == Mode.PROCESSING && StopWords.endsWithStop(voskText(hypothesis, "partial"), matcherName)) userStopped()
+            if (mode != Mode.PROCESSING) return
+            val partial = voskText(hypothesis, "partial")
+            // Позвали по имени, пока Нова говорила: замолкаем и слушаем команду, разговор не заканчиваем.
+            if (StopWords.endsWithStop(partial, matcherName)) userStopped()
+            else if (StopWords.isName(partial, matcherName)) container.voice.interruptSpeech()
         }
 
         override fun onResult(hypothesis: String?) {
@@ -162,7 +166,10 @@ class WakeWordService : LifecycleService() {
                     }
                 }
                 Mode.COMMAND -> dispatch(matcher.match(text)?.command?.ifBlank { null } ?: text)
-                Mode.PROCESSING -> if (StopWords.endsWithStop(text, matcherName)) userStopped()
+                Mode.PROCESSING -> {
+                    if (StopWords.endsWithStop(text, matcherName)) userStopped()
+                    else if (StopWords.isName(text, matcherName)) container.voice.interruptSpeech()
+                }
             }
         }
 

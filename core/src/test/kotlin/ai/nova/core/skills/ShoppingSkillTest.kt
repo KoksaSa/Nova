@@ -150,6 +150,27 @@ class ShoppingSkillTest {
         assertTrue(decoded.products.first().url.startsWith("https://"))
     }
 
+    /** Название из каталога вслух не прочитать: в озвучке — короткий вариант, полное имя остаётся в карточке. */
+    @Test
+    fun `длинное название товара вслух звучит коротко`() = runTest {
+        val long = ShoppingProduct(
+            id = "3", marketplace = Marketplace.OZON,
+            title = "Кроссовки мужские Nike Air Zoom Pegasus 40, чёрные, размер 42, сетка дышащая, для бега по асфальту",
+            price = 12990, url = "https://ozon.ru/3",
+        )
+        assertEquals("Кроссовки мужские Nike Air Zoom", long.speechTitle)
+        val short = ShoppingProduct(id = "4", marketplace = Marketplace.WB, title = "Носки", price = 199, url = "https://wb.ru/4")
+        assertEquals("Носки", short.speechTitle)
+
+        val host = Host()
+        host.result = listOf(long, short)
+        val (e, _) = env(host)
+        e.settings = AssistantSettings(useAI = false)
+        val reply = e.engine.handle("хочу кроссовки Nike 42 размер")
+        assertTrue(reply.text.contains("Кроссовки мужские Nike Air Zoom"), reply.text)
+        assertFalse(reply.text.contains("для бега по асфальту"), "хвост названия вслух не читаем: ${reply.text}")
+    }
+
     @Test
     fun `служебные слова не попадают в запрос к площадке`() = runTest {
         val host = Host()

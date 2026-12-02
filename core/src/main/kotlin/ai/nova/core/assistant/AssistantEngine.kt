@@ -1093,8 +1093,8 @@ class AssistantEngine(
             changed = added.changedData
         }
         if (!steps) {
-            parts += if (recipe.ingredients.isEmpty()) "Для «${recipe.title}» отдельного списка ингредиентов нет."
-            else "Ингредиенты: " + recipe.ingredientTexts.joinToString(", ") + "."
+            // Ингредиенты только что прозвучали в карточке рецепта — второй раз их не перечитываем.
+            if (recipe.ingredients.isEmpty()) parts += "Для «${recipe.title}» отдельного списка ингредиентов нет."
             return AssistantReply(
                 parts.joinToString(" ") + " Скажите «помоги приготовить ${recipe.title}», когда начнёте.",
                 expectFollowUp = true, changedData = changed,

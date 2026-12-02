@@ -88,11 +88,23 @@ class VoiceController(
     var onVoiceReply: (AssistantReply) -> Unit = {}
     /** «Стоп» — прервать и ответ офлайн-модели, который считается на телефоне. */
     var onStop: () -> Unit = {}
-    /** Слушает «стоп», пока Нова говорит; true — пользователь её остановил (задаётся приложением). */
-    /** Слушает «стоп» (и, если включено, любую речь), пока Нова говорит. */
-    var stopWatcher: (suspend (bargeIn: Boolean) -> Interruption)? = null
+    /** Слушает «стоп» (и, если включено, любую речь), пока Нова говорит; имя ассистента — чтобы звать по имени. */
+    var stopWatcher: (suspend (bargeIn: Boolean, name: String) -> Interruption)? = null
     /** Понимает ли Нова фразу — для выбора лучшего из вариантов распознавания. */
     var understands: (String) -> Boolean = { false }
+
+    /**
+     * Прозвучал ли сигнал «замолчи». Пишется из корутины, которая слушает во время речи, а читается
+     * в озвучке — на другом диспетчере: обычная переменная осталась бы для второго потока незамеченной,
+     * и Нова договаривала ответ до конца.
+     */
+    private val interrupted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Перебили голосом (позвали по имени, заговорили): замолкаем, но разговор продолжаем. */
+    fun interruptSpeech() {
+        interrupted.set(true)
+        tts.stop()
+    }
 
     /** Системное распознавание не сработало на этом устройстве — в режиме «Авто» сразу используем Vosk. */
     @Volatile private var systemBroken = false
@@ -201,6 +213,8 @@ class VoiceController(
                     }
                     var reply = process(phrase, source, speak = true)
                     if (reply.dictation) reply = dictate(source)
+                    // Включили музыку или видео: открытый микрофон глушит воспроизведение и пишет в него тишину.
+                    if (reply.mediaPlaying) { engine.endDialog(); return }
                     if (!reply.expectFollowUp || reply.endsDialog || followUps >= MAX_FOLLOW_UPS) return
                     followUps++
                     delay(250) // синтезатор отпускает аудио, иначе распознаватель услышит хвост ответа
@@ -348,9 +362,9 @@ class VoiceController(
         val written = StringBuilder()
         // Что уже ушло в озвучку: по нему находим непрозвучавший конец готового ответа.
         val said = StringBuilder()
-        var interrupted = false
         /** Перебили словом «стоп» — разговор заканчивается; просто речью — продолжаем слушать. */
         var endedByStopWord = false
+        interrupted.set(false)
         var foreignLanguage: String? = null
         val reply = coroutineScope {
             val queue = Channel<String>(Channel.UNLIMITED)
@@ -359,19 +373,19 @@ class VoiceController(
                 // Пока Нова говорит, её можно перебить словом «стоп» (если микрофон не занят фоновой службой — та ловит «стоп» сама).
                 val watcher = stopWatcher?.takeIf { !wakeHoldsMic.value }?.let { w ->
                     launch {
-                        val why = w(settings.value.bargeIn)
+                        val why = w(settings.value.bargeIn, settings.value.assistantName)
                         ai.nova.core.util.Logger.i(TAG, "перебивание: $why")
                         when (why) {
-                            Interruption.STOP_WORD -> { interrupted = true; endedByStopWord = true; tts.stop(); runCatching { onStop() } }
-                            // Перебили голосом: замолкаем сразу, но разговор не заканчиваем — человек скажет, что хотел.
-                            Interruption.SPEECH -> { interrupted = true; tts.stop() }
+                            Interruption.STOP_WORD -> { interrupted.set(true); endedByStopWord = true; tts.stop(); runCatching { onStop() } }
+                            // Перебили голосом или позвали по имени: замолкаем сразу, но разговор не заканчиваем.
+                            Interruption.SPEECH -> { interrupted.set(true); tts.stop() }
                             Interruption.NONE -> Unit
                         }
                     }
                 }
                 try {
                     for (sentence in queue) {
-                        if (interrupted || !settings.value.ttsEnabled) break
+                        if (interrupted.get() || !settings.value.ttsEnabled) break
                         runCatching { tts.speak(SpeechText.forSpeech(sentence)) }
                     }
                 } finally {
@@ -439,7 +453,7 @@ class VoiceController(
             engine.endDialog()
             return reply.copy(expectFollowUp = false, endsDialog = true)
         }
-        if (interrupted) return reply.copy(expectFollowUp = true)
+        if (interrupted.get()) return reply.copy(expectFollowUp = true)
         return reply
     }
 

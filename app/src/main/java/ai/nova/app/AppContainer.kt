@@ -590,7 +590,7 @@ class AppContainer(private val context: Context) {
                 }
             }
             val stopWords = ai.nova.app.voice.StopWordWatcher(context, voskEngine, voskModels)
-            v.stopWatcher = { bargeIn -> stopWords.awaitInterruption(bargeIn) }
+            v.stopWatcher = { bargeIn, name -> stopWords.awaitInterruption(bargeIn, name) }
             v.understands = { engine.understandsLocally(it) }
             v.onStop = { offlineLlm.stop() }
             v.onVoiceReply = { reply ->

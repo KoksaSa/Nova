@@ -554,7 +554,13 @@ class ActionExecutor(
                 if (added.isEmpty()) return error("Не поняла, что добавить в список.")
                 ctx.lastListAdded = added.map { it.id }; ctx.lastCreated = null
                 val where = if (listName == ai.nova.core.model.ShoppingItem.DEFAULT_LIST) "в покупки" else "в список ${RuFormat.quote(listName)}"
-                changed("Добавила $where: ${added.joinToString(", ") { it.text.lowercase() }}.")
+                // Один-два пункта называем (проверка, что услышала верно), длинный список — только числом:
+                // перечитывать вслух девять ингредиентов незачем, они и так в списке.
+                val tail = when {
+                    added.size <= 2 -> ": " + added.joinToString(", ") { it.text.lowercase() }
+                    else -> " — " + RuFormat.count(added.size, "пункт", "пункта", "пунктов")
+                }
+                changed("Добавила $where$tail.")
             }
 
             is AssistantAction.QueryList -> {

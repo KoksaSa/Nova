@@ -22,4 +22,26 @@ class StopWordsTest {
         assertFalse(StopWords.endsWithStop("сегодня у вас три задачи"))
         assertFalse(StopWords.endsWithStop(""))
     }
+
+    /** Пока Нова читает длинный текст, перебить её можно и просто позвав по имени — оно должно быть в словаре. */
+    @Test fun nameAloneInterrupts() {
+        assertTrue(StopWords.isName("нова"))
+        assertTrue(StopWords.isName("Нова, послушай"))
+        assertTrue(StopWords.isName("нова выключи музыку"))
+        assertTrue(StopWords.isName("слушай нова"))
+        assertFalse(StopWords.isName("новая погода на завтра"))
+        assertFalse(StopWords.isName("я нова и готова помочь"))
+        assertFalse(StopWords.isName("сегодня в москве тепло"))
+        assertFalse(StopWords.isName(""))
+    }
+
+    /** Распознаватель не услышит имя, которого нет в его словаре. */
+    @Test fun grammarKnowsStopWordsAndName() {
+        val g = StopWords.grammar("Нова")
+        assertTrue(g.contains("\"стоп\""), g)
+        assertTrue(g.contains("\"хватит\""), g)
+        assertTrue(g.contains("\"нова\""), g)
+        assertTrue(g.trimEnd().endsWith("[unk]\"]") || g.contains("[\"unk\"]"), g)
+        assertTrue(StopWords.grammar("Алиса").contains("\"алиса\""))
+    }
 }

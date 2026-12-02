@@ -95,6 +95,20 @@ data class ShoppingProduct(
 ) {
     val priceLabel: String get() = price?.let { "${formatMoney(it)} ₽" } ?: "цена не указана"
 
+    /**
+     * Название для озвучки: у площадок в заголовке десяток слов, служебные хвосты и размерные сетки —
+     * вслух такое читать невозможно. Берём начало названия до запятой и не больше пяти слов;
+     * полное название остаётся на карточке и в списке покупок.
+     */
+    val speechTitle: String
+        get() {
+            val clean = title.replace(Regex("""\s+"""), " ").trim()
+            val head = clean.takeWhile { it != ',' && it != ';' && it != '/' && it != '|' }.trim().ifBlank { clean }
+            val words = head.split(' ').filter { it.isNotBlank() }
+            val short = words.take(SPEECH_WORDS).joinToString(" ")
+            return if (short.length <= SPEECH_CHARS) short else short.take(SPEECH_CHARS).substringBeforeLast(' ').ifBlank { short.take(SPEECH_CHARS) }
+        }
+
     val oldPriceLabel: String?
         get() = oldPrice?.takeIf { price != null && it > price }?.let { formatMoney(it) + " ₽" }
 
@@ -106,6 +120,10 @@ data class ShoppingProduct(
         }
 
     companion object {
+        /** Сколько слов и знаков названия товара произносим вслух. */
+        private const val SPEECH_WORDS = 5
+        private const val SPEECH_CHARS = 46
+
         fun formatMoney(value: Int): String {
             val digits = value.toString()
             val sb = StringBuilder()
