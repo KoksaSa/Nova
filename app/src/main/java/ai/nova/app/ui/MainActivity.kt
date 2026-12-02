@@ -149,6 +149,8 @@ class MainActivity : ComponentActivity() {
                         // Звенит будильник или таймер — «Стоп» всегда под рукой, без шторки уведомлений.
                         ai.nova.app.ui.components.RingOverlay(container)
                         ai.nova.app.ui.onboarding.FirstRunOnboarding(container)
+                        // Аккаунт есть, а ключ шифрования ещё не развёрнут — один раз спрашиваем пароль.
+                        ai.nova.app.ui.components.UnlockKeyPrompt(container)
                         ai.nova.app.ui.components.WhatsNewAutoShow()
                     }
                 }
@@ -238,9 +240,11 @@ fun rememberSystemSpeechDialog(c: AppContainer): () -> Unit {
         Unit
     }
     // Окно показывает только экран, который сейчас виден (главный экран или окно ассистента).
+    // Лямбда берётся актуальная: иначе после смены имени ассистента подсказка в окне осталась бы старой.
+    val currentShow by androidx.compose.runtime.rememberUpdatedState(show)
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(owner) {
-        owner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { c.voice.systemDialogRequests.collect { show() } }
+        owner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { c.voice.systemDialogRequests.collect { currentShow() } }
     }
     return show
 }

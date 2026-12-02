@@ -14,6 +14,7 @@ import ai.nova.core.shopping.ShoppingRanking
 import ai.nova.core.shopping.ShoppingSearchResult
 import ai.nova.core.util.Logger
 import ai.nova.core.util.TimeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URLEncoder
 import java.time.Duration
@@ -87,13 +88,13 @@ class ShoppingSkills(
         if (verdict.action == ShoppingActionValidator.Action.REMOVE) {
             val ok = host.addToCart(product, product.chosenSize, 0) != null
             return SkillOutcome.Say(
-                if (ok) "Убрала ${product.title} из корзины."
-                else "Убрать самой не получилось — откройте карточку ${product.title} на ${product.marketplace.title}.",
+                if (ok) "Убрала ${product.speechTitle} из корзины."
+                else "Убрать самой не получилось — откройте карточку ${product.speechTitle} на ${product.marketplace.title}.",
             )
         }
         if (product.sizes.isNotEmpty() && product.chosenSize == null && s.query.size == null) {
             session = s.copy(question = null, chosen = product, at = time.now())
-            return SkillOutcome.Say("Какой размер у ${product.title}? Есть: ${product.sizes.take(6).joinToString(", ")}.")
+            return SkillOutcome.Say("Какой размер у ${product.speechTitle}? Есть: ${product.sizes.take(6).joinToString(", ")}.")
         }
         return addToCart(product, product.chosenSize ?: s.query.size, s.query.quantity)
     }
@@ -139,6 +140,7 @@ class ShoppingSkills(
         // Каталог может молчать: дольше таймаута не ждём — иначе «Думаю» висит, а человек не знает, что делать.
         val result = runCatching { withTimeoutOrNull(SEARCH_TIMEOUT_MS) { host.searchProducts(query) } }
             .getOrElse { e ->
+                if (e is CancellationException) throw e
                 Logger.w(TAG, "Поиск товаров не удался", e)
                 null
             } ?: ShoppingSearchResult(query = query, results = emptyList())
@@ -198,7 +200,7 @@ class ShoppingSkills(
         }
         val pricePart = cheapest?.let { " Цены от ${ShoppingProduct.formatMoney(it)} ₽." }.orEmpty()
         val bestPart = buildString {
-            append(" Лучший — ${best.title}")
+            append(" Лучший — ${best.speechTitle}")
             best.price?.let { append(" за ${ShoppingProduct.formatMoney(it)} ₽") }
             best.ratingLabel?.let { append(" ($it)") }
             append(" на ${best.marketplace.title}.")
@@ -208,7 +210,7 @@ class ShoppingSkills(
             .takeIf { it.isNotEmpty() && it.size < query.marketplaces.size }
             ?.let { " ${it.joinToString(" и ")} не ответил${if (it.size == 1) "" else "и"}." }
             .orEmpty()
-        val tail = " Скажите «положи первый в корзину» — сохраню его в списке покупок со ссылкой."
+        val tail = " Скажите «положи первый в корзину»."
         return head + pricePart + bestPart + failedPart + tail
     }
 
@@ -224,7 +226,7 @@ class ShoppingSkills(
         val result = runCatching { host.addToCart(product, size, quantity) }.getOrNull()
         return when (result) {
             is CartResult.Added -> SkillOutcome.Say(
-                "Положила ${product.title} в корзину ${product.marketplace.title}" +
+                "Положила ${product.speechTitle} в корзину ${product.marketplace.title}" +
                     (if (result.quantity > 1) ", ${result.quantity} шт." else "") + ". Оформление и оплату — только вы.",
                 link = product.url,
             )
@@ -239,7 +241,7 @@ class ShoppingSkills(
     /** Товар в список покупок: карточку не открываем, человек откроет ссылку из списка или из истории. */
     private suspend fun keepInList(product: ShoppingProduct, reason: String?): SkillOutcome.Say {
         val saved = runCatching { host.addToShoppingList(product) }.getOrDefault(false)
-        val what = "«${product.title}» (${product.marketplace.title})"
+        val what = "«${product.speechTitle}» (${product.marketplace.title})"
         val text = when {
             saved && reason != null ->
                 "В корзину не вышло: ${reason.lowercase().trimEnd('.')}. Добавила $what в список покупок — там цена, фото и ссылка."

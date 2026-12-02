@@ -14,6 +14,7 @@ object RuNumbers {
     /** Согласование числительного с существительным: «один рубль», «одна минута», «два килограмма», «две недели». */
     fun cardinal(n: Long, gender: Gender = Gender.MASCULINE): String {
         if (n == 0L) return "ноль"
+        if (n == Long.MIN_VALUE) return n.toString() // -n переполняется в само себя — бесконечная рекурсия
         if (n < 0) return "минус " + cardinal(-n, gender)
         if (n >= 1_000_000_000_000L) return n.toString() // таких сумм в ответах не бывает
         val sb = StringBuilder()
@@ -75,6 +76,7 @@ object RuNumbers {
      * Склонение — только то, что встречается в ответах: предложный («в … году»), родительный («… года»), именительный.
      */
     fun ordinal(n: Long, case: Case = Case.PREPOSITIONAL, gender: Gender = Gender.MASCULINE): String {
+        if (n == Long.MIN_VALUE) return n.toString()
         if (n < 0) return "минус " + ordinal(-n, case, gender)
         if (n == 0L) return "нулевом"
         val rest = n % 1000
@@ -118,6 +120,7 @@ object RuNumbers {
      * Предлоги «около», «от», «до», «более», «менее» требуют именно этой формы.
      */
     fun cardinalGenitive(n: Long, gender: Gender = Gender.MASCULINE): String {
+        if (n == Long.MIN_VALUE) return n.toString()
         if (n < 0) return "минус " + cardinalGenitive(-n, gender)
         if (n == 0L) return "нуля"
         if (n >= 1_000_000_000_000L) return n.toString()

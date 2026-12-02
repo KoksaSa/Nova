@@ -37,7 +37,10 @@ class ChatSearch(private val conversations: ConversationRepository, private val 
         SHOPPING("покупки", listOf("покупк", "в список", "купить"), null, "добавляли покупки"),
         SPENDINGS("расходы", listOf("расход", "потрат", "потратил", "траты"), null, "записывали расходы"),
         NOTES("заметки", listOf("заметк", "запиши"), null, "делали заметки"),
-        REMINDERS("напоминания", listOf("напомн"), null, "ставили напоминания");
+        REMINDERS("напоминания", listOf("напомн"), null, "ставили напоминания"),
+        GAMES("игры", listOf("игр", "загадк", "в города", "шахмат", "угадай", "викторин"), null, "играли"),
+        STORIES("сказки", listOf("сказк"), null, "слушали сказки"),
+        NEWS("новости", listOf("новост"), null, "смотрели новости");
 
         fun matches(normalized: String): Boolean = markers.any { normalized.contains(it) }
 
@@ -77,7 +80,7 @@ class ChatSearch(private val conversations: ConversationRepository, private val 
         /** «О чём я говорил насчёт здоровья» — без периода вовсе. */
         private val ABOUT_TOPIC = Rx.of("""^(?:о\s+ч[её]м|про\s+что)\s+(?:я\s+)?(?:тебе\s+)?(?:говорил|говорила|рассказывал|рассказывала|спрашивал|спрашивала)\s+(?:про|о|об|насчет|насчёт)\s+(.+?)(?:\s+$PERIOD)?$""")
         private val FIND = Rx.of("""^(?:найди|поищи|покажи)\s+(?:в\s+)?(?:наших\s+)?(?:разговорах|переписке|истории\s+(?:чата|разговоров)|чате|диалогах)\s+(?:про\s+|о\s+|об\s+)?(.+?)(?:\s+$PERIOD)?$""")
-        private val TALKED = Rx.of("""^(?:о\s+ч[её]м|про\s+что)\s+мы\s+(?:с\s+тобой\s+)?(?:говорили|разговаривали|болтали)\s+$PERIOD$""")
+        private val TALKED = Rx.of("""^(?:о\s+ч[её]м|про\s+что)\s+мы\s+(?:с\s+тобой\s+)?(?:говорили|разговаривали|болтали|обсуждали)\s*(?:$PERIOD)?$""")
 
         /** «Какие маршруты я искал вчера», «какой рецепт я спрашивала на неделе». */
         private val TOPIC = Rx.of(

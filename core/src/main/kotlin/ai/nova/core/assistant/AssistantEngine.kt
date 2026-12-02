@@ -22,6 +22,7 @@ import ai.nova.core.search.SearchService
 import ai.nova.core.util.Logger
 import ai.nova.core.util.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -107,6 +108,12 @@ data class AssistantReply(
      * и приглушение музыки «глушат» саму песню на десять-двадцать секунд.
      */
     val mediaPlaying: Boolean = false,
+    /**
+     * Текст уже сказан характером (модель по своему промпту, приветствие, шутка).
+     * Такой ответ не переписываем механическими правилами [PersonaVoice] — иначе «мой хороший» и
+     * деловые точки наложатся на чужой стиль.
+     */
+    val personaStyled: Boolean = false,
 )
 
 /** Последний сбой AI — для экрана настроек: что именно не так с подключением. */
@@ -140,6 +147,11 @@ class AssistantEngine(
     private val onNotUnderstood: (String) -> Unit = {},
     /** Офлайн-модель на телефоне: свободные вопросы без интернета и ключей. */
     private val localChat: ai.nova.core.ai.LocalChat? = null,
+    /**
+     * Ответы на любые вопросы: перед моделью собираем факты из открытых источников (Википедия,
+     * короткие ответы DuckDuckGo, новости). Без ключей и настроек — работает сразу после установки.
+     */
+    private val research: ai.nova.core.skills.ResearchService? = null,
     /** Вода, лекарства, привычки, дыхание. */
     private val habits: ai.nova.core.health.Habits? = null,
     /** Строка про траты за день для «итогов дня» (null — не показывать). */
@@ -169,6 +181,9 @@ class AssistantEngine(
 
     val context = ConversationContext(time)
     private val mutex = Mutex()
+
+    /** Ссылка на источник последнего ответа — остаётся в истории, чтобы можно было открыть. */
+    @Volatile private var lastResearchLink: String? = null
 
     /** Сколько не пробовать облачный AI после сбоя: иначе каждый вопрос снова ждёт таймаут сети. */
     private val AI_COOLDOWN_MS = java.time.Duration.ofMinutes(2).toMillis()
@@ -256,7 +271,7 @@ class AssistantEngine(
         }
         if (!dialog.repeating) {
             // Найденное (рецепт, статья) запоминаем: «запиши его в заметки» в следующей фразе.
-            reply.entity?.let { runCatching { agent?.remember(it) } }
+            reply.entity?.let { e -> runCatching { agent?.remember(e) }.onFailure { if (it is CancellationException) throw it } }
             record(text, reply)
             dialog.rememberReply(text, reply, time.now())
         }
@@ -304,13 +319,24 @@ class AssistantEngine(
         return reply.copy(text = RuGender.masculine(reply.text))
     }
 
-    private suspend fun decoratePersona(reply: AssistantReply, cfg: AssistantSettings): AssistantReply = when (cfg.persona) {
-        Persona.PLAYFUL -> {
-            val extra = if (reply.changedData && !reply.awaitingAnswer && !reply.awaitingConfirmation && !reply.sensitive) cfg.persona.flourish(time.now().epochSecond) else null
-            if (extra != null) reply.copy(text = reply.text.trimEnd() + " " + extra) else reply
+    private suspend fun decoratePersona(reply: AssistantReply, cfg: AssistantSettings): AssistantReply {
+        val seed = time.now().epochSecond
+        val voiced = if (reply.personaStyled) reply else reply.copy(
+            text = PersonaVoice.apply(
+                reply.text, cfg.persona, seed,
+                PersonaVoice.Flags(
+                    changedData = reply.changedData,
+                    sensitive = reply.sensitive,
+                    awaitingAnswer = reply.awaitingAnswer,
+                    awaitingConfirmation = reply.awaitingConfirmation,
+                    speakLanguage = reply.speakLanguage,
+                ),
+            ),
+        )
+        return when (cfg.persona) {
+            Persona.CARING -> withSuggestion(voiced)
+            else -> voiced
         }
-        Persona.BUSINESS -> if (reply.speakLanguage == null) reply.copy(text = reply.text.replace("!", ".").replace("..", ".")) else reply
-        Persona.CARING -> withSuggestion(reply)
     }
 
     /** Предложение помощи заботливой Новы — одно на ответ, с паузой и без повторов. */
@@ -349,11 +375,12 @@ class AssistantEngine(
     private suspend fun personaTurn(text: String, cfg: AssistantSettings): AssistantReply? {
         Persona.switch(text)?.let { p ->
             runCatching { onPersona(p) }
-            return AssistantReply(Persona.switched(p))
+            return AssistantReply(Persona.switched(p), personaStyled = true)
         }
         if (Persona.isAsk(text)) {
             return AssistantReply(
                 "Сейчас я ${cfg.persona.title.lowercase()}: ${cfg.persona.hint}. Можно сменить: «будь заботливой», «будь деловой» или «будь шутливой».",
+                personaStyled = true,
             )
         }
         return null
@@ -378,12 +405,12 @@ class AssistantEngine(
                 else -> "Давайте поговорим. Не поздно для вас?"
             }
         }
-        return AssistantReply(text, expectFollowUp = true, awaitingAnswer = true)
+        return AssistantReply(text, expectFollowUp = true, awaitingAnswer = true, personaStyled = true)
     }
 
     private suspend fun smallTalk(text: String, cfg: AssistantSettings): AssistantReply? {
         val low = runCatching { habits?.moodLow() == true && !cfg.locked }.getOrDefault(false)
-        return cfg.persona.smallTalk(text, time.zonedNow().hour, cfg.userName, low)?.let { AssistantReply(it) }
+        return cfg.persona.smallTalk(text, time.zonedNow().hour, cfg.userName, low)?.let { AssistantReply(it, personaStyled = true) }
     }
 
     /** «У меня кот Барсик» — предлагаем запомнить, если такого в памяти ещё нет. */
@@ -512,9 +539,11 @@ class AssistantEngine(
             offline = cfg.useAI,
         )
         val history = (if (cfg.locked) emptyList() else localHistory()) + ChatMessage(ChatMessage.Role.USER, text)
+        val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt) +
+            researchFacts(text)?.let { "\n\n$it" }.orEmpty()
         val out = try {
             lc.reply(
-                ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.skillStyle),
+                system,
                 history,
                 onChunk = dialog.chunkSink,
             )
@@ -524,7 +553,7 @@ class AssistantEngine(
             Logger.w(TAG, "Офлайн-модель не ответила", e)
             null
         }?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return AssistantReply(out, offline = cfg.useAI, provider = "Офлайн-модель")
+        return AssistantReply(out, offline = cfg.useAI, provider = "Офлайн-модель", link = lastResearchLink, personaStyled = true)
     }
 
     /**
@@ -538,6 +567,41 @@ class AssistantEngine(
         return ai.nova.core.ai.LocalChat.isSmallTalk(text) && localParser.parse(text, time.now(), time.zone()) == null
     }
 
+    /**
+     * Факты из интернета к вопросу — их получает модель перед ответом.
+     *
+     * Нова должна отвечать на любой вопрос, а не только на тот, что есть в её записях. Поэтому
+     * на вопрос сначала ищем короткие факты в открытых источниках и подкладываем их в системный
+     * промпт: модель отвечает по делу, а не по памяти. Команды и вопросы о своих записях не трогаем —
+     * там интернет только мешает.
+     */
+    private suspend fun researchFacts(text: String): String? {
+        val service = research ?: return null
+        if (!looksLikeWorldQuestion(text)) return null
+        val dossier = try {
+            withTimeoutOrNull(RESEARCH_TIMEOUT_MS) { service.gather(text) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w(TAG, "Поиск фактов не сработал: ${e::class.simpleName}")
+            null
+        } ?: return null
+        if (dossier.isEmpty) return null
+        lastResearchLink = dossier.link
+        return "Факты из интернета по вопросу (опирайся на них, ссылки вслух не читай):\n${dossier.prompt()}"
+    }
+
+    /** Вопрос о мире, а не команда и не вопрос о своих записях. */
+    private fun looksLikeWorldQuestion(text: String): Boolean {
+        val t = ai.nova.core.nlp.RuTokenizer.normalize(text)
+        if (t.isEmpty() || t.length > 200) return false
+        if (COMMAND_VERB.containsMatchIn(t)) return false
+        if (PERSONAL_TOPIC.containsMatchIn(t)) return false
+        if (text.trim().endsWith("?") || QUESTION_WORD.containsMatchIn(t) || QUESTION_INSIDE.containsMatchIn(t)) return true
+        // «игра года 2026» без вопросительного слова — всё равно фактический вопрос: год выдаёт запрос о событии.
+        return YEAR_IN_TEXT.containsMatchIn(t) && t.any { it == ' ' }
+    }
+
     /** Модель вместо ответа сказала, что не поняла фразу. */
     private fun looksLikeRefusal(reply: String): Boolean {
         if (reply.isBlank()) return true
@@ -549,7 +613,8 @@ class AssistantEngine(
 
     /** Ответ модели как собеседника — без инструкции про JSON и действия. */
     private suspend fun chatReply(provider: AIProvider, text: String, cfg: AssistantSettings): AssistantReply? {
-        val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.skillStyle)
+        val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt) +
+            researchFacts(text)?.let { "\n\n$it" }.orEmpty()
         val history = (if (cfg.locked) emptyList() else context.messages.takeLast(6)) + ChatMessage(ChatMessage.Role.USER, text)
         val answer = try {
             provider.complete(AIRequest(system = system, messages = history, maxTokens = 300)).text.trim()
@@ -560,7 +625,7 @@ class AssistantEngine(
             return null
         }
         if (answer.isEmpty() || looksLikeRefusal(answer)) return localAnswer(text, cfg)
-        return AssistantReply(answer, usedAI = true)
+        return AssistantReply(answer, usedAI = true, link = lastResearchLink, personaStyled = true)
     }
 
     /**
@@ -1093,8 +1158,8 @@ class AssistantEngine(
             changed = added.changedData
         }
         if (!steps) {
-            parts += if (recipe.ingredients.isEmpty()) "Для «${recipe.title}» отдельного списка ингредиентов нет."
-            else "Ингредиенты: " + recipe.ingredientTexts.joinToString(", ") + "."
+            // Ингредиенты только что прозвучали в карточке рецепта — второй раз их не перечитываем.
+            if (recipe.ingredients.isEmpty()) parts += "Для «${recipe.title}» отдельного списка ингредиентов нет."
             return AssistantReply(
                 parts.joinToString(" ") + " Скажите «помоги приготовить ${recipe.title}», когда начнёте.",
                 expectFollowUp = true, changedData = changed,
@@ -1257,6 +1322,7 @@ class AssistantEngine(
             dialog.repeating = true
             return AssistantReply(r.text, sensitive = r.sensitive, speakLanguage = r.speakLanguage, provider = r.provider)
         }
+        REPEAT_TOPIC.find(n)?.let { m -> repeatAbout(m.groupValues[1].trim().trimEnd('.', '!', ',', '?'), cfg)?.let { return it } }
         skills?.let { sk ->
             skillReply(sk.more(text, cfg, skillAi), cfg)?.let { return it }
             skillReply(sk.followUp(text, cfg, skillAi), cfg)?.let { return it }
@@ -1269,6 +1335,39 @@ class AssistantEngine(
             if (!cfg.useAI) localAnswer("Продолжай.", cfg)?.let { return it }
         }
         return null
+    }
+
+    /**
+     * «Повтори про игры» — перечитываем ответ, который был на эту тему, а не пересказываем диалог.
+     *
+     * Ищем последнюю просьбу человека, похожую на названную тему, и берём ответ Новы на неё.
+     * Так «повтори про игры» звучит так же, как в первый раз, а не «вы спросили — я ответила».
+     */
+    private suspend fun repeatAbout(topic: String, cfg: AssistantSettings): AssistantReply? {
+        if (topic.isEmpty()) return null
+        val all = runCatching { conversations.recent(400) }.getOrDefault(emptyList()).sortedBy { it.createdAt }
+        if (all.isEmpty()) return null
+        if (cfg.locked && !(cfg.lockPolicy?.allowsSkill(SkillAccess.PRIVATE) ?: false)) {
+            return AssistantReply("Разблокируйте телефон — разговоры личные.")
+        }
+        val want = ai.nova.core.nlp.TextAnalysis.stems(topic)
+        if (want.isEmpty()) return null
+        // «Повтори про игры» после сводки «играли и слушали сказки»: слово в сводке и просьба
+        // в разговоре могут не совпадать дословно, поэтому знаем и крупные темы разговора.
+        val known = ai.nova.core.review.ChatSearch.Topic.of(topic)
+        val at = all.indices.lastOrNull { i ->
+            val m = all[i]
+            m.role == MessageRole.USER && run {
+                val have = ai.nova.core.nlp.TextAnalysis.stems(m.content)
+                want.any { w -> have.any { ai.nova.core.nlp.TextAnalysis.stemSimilarity(w, it) >= 0.75 } } ||
+                    known?.matches(ai.nova.core.nlp.RuTokenizer.normalize(m.content)) == true
+            }
+        } ?: return AssistantReply("Про ${ai.nova.core.assistant.RuFormat.quote(topic)} мы не говорили — нечего повторять.")
+        val answer = all.drop(at + 1).firstOrNull {
+            it.role == MessageRole.ASSISTANT && it.conversationId == all[at].conversationId && it.content.isNotBlank()
+        }?.content ?: return AssistantReply("Вы спрашивали про ${ai.nova.core.assistant.RuFormat.quote(topic)}, но я не ответила. Спросите ещё раз.")
+        if (answer.startsWith("(личные данные")) return AssistantReply("Это было личное — вслух не повторяю.")
+        return AssistantReply(answer.trim(), sensitive = true)
     }
 
     /** Фраза — команда (расход, задача, телефон, список)? Тогда она прерывает игру или ожидание навыка. */
@@ -1626,8 +1725,11 @@ class AssistantEngine(
         if (full.isEmpty()) return full
         runCatching { conversations.add(context.conversationId, MessageRole.ASSISTANT, full) }
             .onFailure { Logger.w(TAG, "Не удалось сохранить сводку в историю", it) }
-        dialog.lastReply = AssistantReply(full)
-        dialog.lastReplyAt = time.now()
+        // Под тем же локом, что и handle(): сводка приходит из фона и не должна перебить ответ посреди разговора.
+        mutex.withLock {
+            dialog.lastReply = AssistantReply(full)
+            dialog.lastReplyAt = time.now()
+        }
         return full
     }
 
@@ -1826,8 +1928,17 @@ class AssistantEngine(
         val media = result.outcomes.isNotEmpty() && plan.actions.any {
             it is AssistantAction.Device && (it.command is DeviceCommand.Play || it.command is DeviceCommand.Media)
         }
+        // Ведёт ответ модель — значит, её слова уже в характере по промпту: механические правила
+        // (деловые точки, «Золотце!») наложились бы на чужой стиль. Когда текст собрали действия
+        // или уточнение, говорит код — такой ответ характер и раскрашивает.
+        val modelLed = usedAI && (
+            plan.preface.isNotBlank() ||
+                (plan.actions.isEmpty() && plan.reply.isNotBlank()) ||
+                (onlyMutations && plan.reply.isNotBlank() && !result.hasErrors && result.outcomes.isNotEmpty())
+            )
         val reply = AssistantReply(
             endsDialog = recording || media,
+            personaStyled = modelLed,
             text = parts.filter { it.isNotBlank() }.joinToString("\n").trim().replace("{name}", name),
             outcomes = result.outcomes,
             awaitingConfirmation = result.pendingConfirmation != null,
@@ -1860,7 +1971,8 @@ class AssistantEngine(
             )
         }
         val words = text.trim().split(Regex("\\s+")).size
-        val question = text.trim().endsWith("?")
+        // Вопрос — не заметка: «какая игра стала игрой года в 2026 году» человек ждёт ответа, а не записи.
+        val question = text.trim().endsWith("?") || looksLikeWorldQuestion(text)
         if (!cfg.useAI && words >= 3 && !question) {
             return AssistantPlan("", emptyList(), slot = SlotRequest.SaveAsNote(text.trim(), "Не совсем поняла команду. Сохранить это как заметку?"))
         }
@@ -1908,8 +2020,48 @@ class AssistantEngine(
 
     companion object {
         private const val TAG = "Assistant"
+        /** Сколько ждём интернет перед ответом: лучше ответ по памяти, чем долгая тишина. */
+        private const val RESEARCH_TIMEOUT_MS = 4000L
+        /** Глагол действия: фраза остаётся командой, даже если начинается с «как» или кончается «?». */
+        private val COMMAND_VERB = Regex(
+            """(?:^|\s)(?:включи|включай|выключи|переключи|поставь|поставьте|включите|выключите|установи|скачай|открой|откройте|запусти|позвони|позвоните|напиши|напишите|отправь|прочитай|прочти|покажи|покажите|запиши|запишите|добавь|добавьте|напомни|напомните|купи|купите|удали|убери|отмени|найди|поищи|закажи|забронируй|создай|сделай|переведи|загугли|построй)(?:\s|$)""",
+        )
+        /** Вопрос о своих записях, деньгах и устройстве: там интернет не нужен. */
+        private val PERSONAL_TOPIC = Regex(
+            """(?:^|\s)(?:у меня|у тебя|мне|меня|мной|мо[йяеюи]|моего|моей|моих|наш(?:а|и|е|его|ей|их)?|тво[йяеюи]|тебя|себя|я|таймер|будильник)(?:\s|$)|(?<![а-яё])(?:заряд|напомин|задач|заметк|расход|трат|потрат|покупк|сообщени|календар)""",
+        )
+        /** Вопросительный оборот внутри фразы: «метод помидора что это», «правила игры в шахматы». */
+        private val QUESTION_INSIDE = Regex(
+            """(?:^|\s)что\s+(?:это|такое)(?:\s|$)|(?:^|\s)правила\s+\S|(?:^|\s)(?:самый|самая|самое|самые)\s+\S""",
+        )
+        /** Год в фразе: «игра года 2026» — вопрос о событии, даже без вопросительного слова. */
+        private val YEAR_IN_TEXT = Regex("""(?:^|[^\d])(?:19|20)\d{2}(?:[^\d]|$)""")
+        /** С какого слова начинается вопрос о мире. */
+        private val QUESTION_WORD = Regex(
+            """^(?:а\s+|и\s+|ну\s+)?(?:что|кто|как|какой|какая|какое|какие|каким|какую|чем|где|когда|почему|зачем|сколько|откуда|куда|чей|чь[яёи]|правда\s+ли|можно\s+ли|стоит\s+ли|есть\s+ли|бывает\s+ли|расскажи|расскажите|объясни|объясните|подскажи|подскажите|поясни|сам(?:ый|ая|ое|ые)|правила|инструкция|история|определение|биография|о\s*ч[её]м)(?:\s|$)""",
+        )
         private val DIALOG_TTL: java.time.Duration = java.time.Duration.ofMinutes(10)
-        private val REPEAT = Regex("""^(?:повтори|повтори пожалуйста|повтори еще раз|повтори ещё раз|повтори последнее|повтори ответ|что ты сказала|что ты сказал|что ты говоришь|что ты там сказала|еще раз|ещё раз|скажи еще раз|скажи ещё раз|не расслышал|не расслышала|я не расслышал|я не расслышала|не поняла повтори|не понял повтори|что-что|что что|чего|а)$""")
+        /** «Повтори», «повтори, я не услышал», «скажи ещё раз» — с вежливостью и пояснением, почему просят. */
+        private val REPEAT = Regex(
+            """^(?:нова[,\s]+)?(?:пожалуйста[,\s]+)?(?:(?:а|ну|и)[,\s]+)?""" +
+                """(?:(?:повтори(?:те)?|повторяй)(?:[,\s]+(?:ещё|еще|раз|разок|пожалуйста|это|последнее|ответ|мне))*""" +
+                """|(?:скажи(?:те)?\s+)?(?:ещё|еще)\s+раз(?:ок)?""" +
+                """|что\s+ты\s+(?:сказала|сказал|говоришь|говорила|говорил)(?:[,\s]+(?:ещё|еще|раз))?""" +
+                """|не\s+(?:расслышал|расслышала|услышал|услышала)|я\s+не\s+(?:расслышал|расслышала|услышал|услышала|понял|поняла|успел|успела)""" +
+                """|не\s+(?:понял|поняла)[,\s]*повтори(?:те)?|что-что|что\s+что|чего|а)""" +
+                """(?:[,\s]+(?:пожалуйста|ещё|еще|раз|разок|это|последнее|ответ|всё|все|я\s+не\s+(?:услышал|услышала|расслышал|расслышала|понял|поняла|успел|успела)))*[.!?]*$""",
+        )
+
+        /**
+         * «Повтори про игры», «расскажи ещё раз про сказки» — повторить не последний ответ,
+         * а то, что говорили по этой теме. Без слова «повтори» фраза остаётся обычным разговором.
+         */
+        private val REPEAT_TOPIC = Regex(
+            """^(?:нова[,\s]+)?(?:пожалуйста[,\s]+)?(?:(?:а|ну|и)[,\s]+)?""" +
+                """(?:(?:повтори(?:те)?)(?:[,\s]+(?:ещё|еще|мне|пожалуйста|это|всё|все|раз|разок))*""" +
+                """|(?:расскажи|скажи)(?:те)?\s+(?:ещё|еще)\s+раз)""" +
+                """[,\s]+(?:про|о|об|насчёт|насчет)\s+(.+)$""",
+        )
         private val MORE = Regex("""^(?:а\s+)?(?:давай\s+)?(?:ещ[её]|еще)(?:\s+(?:одну|один|одно|разок|пожалуйста|давай|анекдот|шутку|факт|комплимент|цитату|тост|скороговорку|загадку))?$""")
         private val MOREABLE = Regex("""анекдот|шутк|пошути|смешное|факт|комплимент|цитат|тост|скороговорк|стих|монетк|кубик|случайное число|совет дня|мотивац""")
         private val UNDO = Regex("""^(?:отмени|удали|убери)\s+(?:последнее|это|то что (?:я )?(?:только что )?(?:сказала|сказал|добавила|добавил))$|^(?:отмени|отмена последнего)$""")

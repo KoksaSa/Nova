@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.PlaybackParams
 import ai.nova.core.util.Logger
+import ai.nova.core.voice.Stress
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
@@ -31,6 +32,10 @@ class NovaVoice(
     private val rate: () -> Float,
     private val pitch: () -> Float,
     private val volume: () -> Float = { 1f },
+    /** Свои ударения пользователя (см. [ai.nova.core.voice.Stress.parseCustom]). */
+    private val customStress: () -> Map<String, String> = { emptyMap() },
+    /** Род имени ассистента — чтобы запасной голос был того же рода. */
+    private val gender: () -> ai.nova.core.nlp.Gender = { ai.nova.core.nlp.Gender.NEUTRAL },
 ) {
     private val lock = Mutex()
     @Volatile private var engine: OfflineTts? = null
@@ -38,9 +43,27 @@ class NovaVoice(
     @Volatile private var track: AudioTrack? = null
     @Volatile private var stopped = false
 
-    fun isAvailable(): Boolean = models.isReady(voiceId())
+    fun isAvailable(): Boolean = playable(voiceId()) != null
 
-    private fun load(id: String): OfflineTts? {
+    /**
+     * Каким голосом получится говорить сейчас: выбранным, а если его словарь нельзя загрузить в этот
+     * процесс — скачанным голосом с уже загруженным словарём. null — говорить нечем до перезапуска.
+     */
+    fun playable(id: String): String? {
+        val key = models.processKey(id)
+        val locked = processKey
+        if (locked == null || locked == key) return id.takeIf { models.isReady(it) }
+        return models.fallback(locked, gender())?.id
+    }
+
+    /**
+     * Выбран голос с другим словарём, чем уже загружено: заговорит им только после перезапуска.
+     * Словарь читается espeak-ng один раз на процесс, поэтому важна и версия словаря, а не только семейство.
+     */
+    fun needsRestart(id: String): Boolean = processKey?.let { it != models.processKey(id) } == true
+
+    private fun load(requested: String): OfflineTts? {
+        val id = playable(requested) ?: return null
         if (loadedId == id) engine?.let { return it }
         engine?.let { runCatching { it.release() } }
         engine = null; loadedId = null
@@ -52,7 +75,7 @@ class NovaVoice(
         val vits = OfflineTtsVitsModelConfig(
             model = modelFile.absolutePath,
             tokens = File(dir, "tokens.txt").absolutePath,
-            dataDir = File(dir, "espeak-ng-data").absolutePath,
+            dataDir = models.espeakData(id).absolutePath,
             noiseScale = inference?.optDouble("noise_scale", 0.667)?.toFloat() ?: 0.667f,
             noiseScaleW = inference?.optDouble("noise_w", 0.8)?.toFloat() ?: 0.8f,
             lengthScale = inference?.optDouble("length_scale", 1.0)?.toFloat()?.coerceIn(0.5f, 2f) ?: 1f,
@@ -63,7 +86,11 @@ class NovaVoice(
         return runCatching { OfflineTts(config = config) }
             .onFailure { Logger.w(TAG, "Не удалось загрузить голос $id", it) }
             .getOrNull()
-            ?.also { engine = it; loadedId = id }
+            ?.also {
+                engine = it; loadedId = id
+                // espeak внутри sherpa-onnx инициализируется один раз на процесс: словарь первого голоса остаётся до перезапуска.
+                processKey = models.processKey(id)
+            }
     }
 
     /** Заранее загрузить модель (первая фраза потом звучит без задержки). */
@@ -78,7 +105,9 @@ class NovaVoice(
             val tts = withContext(Dispatchers.Default) { load(voice) } ?: return@withLock false
             val speed = (rateOverride ?: rate()).coerceIn(0.5f, 2f)
             val p = (pitchOverride ?: pitch()).coerceIn(0.5f, 2f)
-            val sentences = split(text)
+            // Ударения понимает только словарь второго поколения; классическому знак U+0301 мешает.
+            val prepared = if (processFamily == VoiceFamily.NOVA) Stress.apply(text, customStress()) else Stress.strip(text)
+            val sentences = split(prepared)
             // Синтез следующей фразы идёт параллельно с воспроизведением текущей.
             val audio = Channel<FloatArray>(capacity = 2)
             coroutineScope {
@@ -86,8 +115,6 @@ class NovaVoice(
                     try {
                         for (s in sentences) {
                             if (stopped) break
-                            // Знак ударения не подставляем: espeak-ng внутри модели его не понимает
-                            // (в tokens.txt нет U+0301), поэтому текст уходит в синтез как есть.
                             val out = runCatching { tts.generate(s, 0, speed) }.getOrNull() ?: continue
                             audio.send(out.samples)
                         }
@@ -164,6 +191,16 @@ class NovaVoice(
 
     companion object {
         private const val TAG = "NovaVoice"
+
+        /**
+         * Словарь, загруженный в этот процесс: другое семейство или другая версия словаря заговорят
+         * только после перезапуска приложения.
+         */
+        @Volatile var processKey: VoiceProcessKey? = null
+            private set
+
+        /** Семейство загруженного словаря — по нему решается, понимает ли голос ударения. */
+        val processFamily: VoiceFamily? get() = processKey?.family
 
         /** Делит текст на фразы по знакам препинания; длинные фразы — по запятым. */
         fun split(text: String): List<String> {

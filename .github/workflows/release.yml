@@ -152,6 +152,9 @@ jobs:
             Установка: скачайте APK ниже или дождитесь предложения обновиться в самом приложении
             («Настройки → О приложении → Проверить обновления»).
 
+            Что изменилось в этой версии — в приложении: «Настройки → О приложении → Что нового»
+            (на телефоне) и «Настройки → О программе → Что нового» (в Windows-версии).
+
             Компьютерная версия для Windows: установщик `nova-${{ steps.v.outputs.version }}-windows-x64.msi`
             в ассетах этого же релиза.
 
@@ -204,13 +207,10 @@ jobs:
         run: ./gradlew --no-daemon "-Pnova.skipAndroid=true" :desktop:test
 
       # Версия установщика — версия релиза, иначе MSI не поставится поверх прошлой сборки.
+      # packageMsiRu собирает MSI отдельным вызовом jpackage: только так в установщик попадают
+      # русские окна (desktop/packaging/windows/ru-ru.wxl) и издатель aibro.
       - name: Build Windows installer
-        run: ./gradlew --no-daemon "-Pnova.skipAndroid=true" "-Pnova.desktopVersion=${{ steps.v.outputs.version }}" :desktop:packageMsi
-
-      - name: Installer logs
-        if: failure()
-        shell: bash
-        run: cat desktop/build/compose/logs/packageMsi/*.txt || true
+        run: ./gradlew --no-daemon "-Pnova.skipAndroid=true" "-Pnova.desktopVersion=${{ steps.v.outputs.version }}" :desktop:packageMsiRu
 
       - name: Package asset
         shell: bash

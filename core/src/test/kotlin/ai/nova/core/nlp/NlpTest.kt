@@ -108,6 +108,18 @@ class RuDateTimeParserTest {
         assertEquals(Instant.parse("2026-09-26T06:00:00Z"), parser.resolveTrigger(spec, now, zone))
     }
 
+    @Test fun daysOffsetKeepsLocalTimeAcrossDst() {
+        // Берлин переходит на летнее время 29 марта: «через 2 дня» — то же местное время (12:00), а не +48 часов (13:00).
+        val berlin = ZoneId.of("Europe/Berlin")
+        val before = LocalDate.of(2026, 3, 28)
+        val at = Instant.parse("2026-03-28T11:00:00Z") // 12:00 по Берлину
+        val spec = parser.parse("через 2 дня полить цветы", before).spec
+        assertEquals(before.plusDays(2), spec.date)
+        assertEquals(Instant.parse("2026-03-30T10:00:00Z"), parser.resolveTrigger(spec, at, berlin))
+        // Часы и минуты по-прежнему чистый сдвиг.
+        assertEquals(at.plus(Duration.ofHours(2)), parser.resolveTrigger(parser.parse("через 2 часа", before).spec, at, berlin))
+    }
+
     @Test fun moneyIsNotTime() {
         assertNull(parser.parse("потратила 500 рублей", today).spec.time)
         assertNull(parser.parse("купить продукты на 10 человек", today).spec.time)

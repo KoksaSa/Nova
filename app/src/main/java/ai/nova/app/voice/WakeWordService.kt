@@ -143,8 +143,13 @@ class WakeWordService : LifecycleService() {
 
     private val listener = object : RecognitionListener {
         override fun onPartialResult(hypothesis: String?) {
-            // Пока Нова отвечает, микрофон слушает только «стоп».
-            if (mode == Mode.PROCESSING && StopWords.isStop(voskText(hypothesis, "partial"), matcherName)) userStopped()
+            // Пока Нова отвечает, микрофон слушает только «стоп». В промежуточный результат попадает и её собственный
+            // голос, поэтому смотрим на конец фразы: иначе «стоп» приходилось повторять, пока распознаватель не сбросится.
+            if (mode != Mode.PROCESSING) return
+            val partial = voskText(hypothesis, "partial")
+            // Позвали по имени, пока Нова говорила: замолкаем и слушаем команду, разговор не заканчиваем.
+            if (StopWords.endsWithStop(partial, matcherName)) userStopped()
+            else if (StopWords.isName(partial, matcherName)) container.voice.interruptSpeech()
         }
 
         override fun onResult(hypothesis: String?) {
@@ -170,7 +175,10 @@ class WakeWordService : LifecycleService() {
                     val command = matcher.match(text)?.command?.ifBlank { null } ?: text
                     if (endsByVoice(command)) stopCommandMode() else dispatch(command)
                 }
-                Mode.PROCESSING -> if (StopWords.isStop(text, matcherName)) userStopped()
+                Mode.PROCESSING -> {
+                    if (StopWords.endsWithStop(text, matcherName)) userStopped()
+                    else if (StopWords.isName(text, matcherName)) container.voice.interruptSpeech()
+                }
             }
         }
 
@@ -337,6 +345,7 @@ class WakeWordService : LifecycleService() {
             .setSmallIcon(R.drawable.ic_stat_nova)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(open)

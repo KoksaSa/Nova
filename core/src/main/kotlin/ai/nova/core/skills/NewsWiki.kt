@@ -156,7 +156,9 @@ class NewsService(private val http: HttpClient) {
     suspend fun details(item: Item): String? {
         val link = item.link ?: return item.description
         detailsCache.get(link)?.let { return it ?: item.description }
-        val text = runCatching { readable(http.fetchText(link)) }.getOrNull()
+        // Отменённый запрос в кэш не пишем: иначе статья навсегда считалась бы недоступной.
+        val text = runCatching { readable(http.fetchText(link)) }
+            .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; null }
         detailsCache.put(link, text)
         // Страница не открылась — остаётся лид из ленты: он уже есть и обычно достаточен.
         return text ?: item.description

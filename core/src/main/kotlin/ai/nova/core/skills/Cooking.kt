@@ -39,7 +39,7 @@ object Cooking {
             Rx.of("""^(?:назад|предыдущий(?:\s+шаг)?|вернись|на\s+шаг\s+назад)$""").containsMatchIn(t) -> CookingCommand.Back
             Rx.of("""^(?:что\s+(?:нужно|надо)(?:\s+взять)?|ингредиенты|какие\s+ингредиенты|что\s+входит|список\s+продуктов)$""").containsMatchIn(t) -> CookingCommand.Ingredients
             Rx.of("""^(?:поставь\s+)?таймер(?:\s+на\s+это)?$|^засеки(?:\s+время)?$""").containsMatchIn(t) -> CookingCommand.Timer
-            else -> Rx.of("""^(?:шаг|перейди\s+к\s+шагу|на\s+шаг)\s+(\d+)$""").find(DevicePhrases.digitize(t))?.let { CookingCommand.Go(it.groupValues[1].toInt()) }
+            else -> Rx.of("""^(?:шаг|перейди\s+к\s+шагу|на\s+шаг)\s+(\d+)$""").find(DevicePhrases.digitize(t))?.let { m -> m.groupValues[1].toIntOrNull()?.let { CookingCommand.Go(it) } }
         }
     }
 

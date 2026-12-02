@@ -77,16 +77,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 
-/** Значок Нова для окна и трея: бирюзовый круг с «Н» — тот же акцент, что в интерфейсе. */
-val NovaIcon: ImageVector = ImageVector.Builder("nova", 32.dp, 32.dp, 32f, 32f).apply {
-    path(fill = SolidColor(Color(0xFF238F83))) {
-        moveTo(16f, 1f); arcTo(15f, 15f, 0f, true, true, 15.99f, 1f); close()
-    }
-    path(fill = SolidColor(Color.White)) {
-        moveTo(9f, 23f); lineTo(9f, 9f); lineTo(12f, 9f); lineTo(20f, 19f); lineTo(20f, 9f); lineTo(23f, 9f); lineTo(23f, 23f); lineTo(20f, 23f); lineTo(12f, 13f); lineTo(12f, 23f); close()
-    }
-}.build()
-
 /** Карточка: поверхность с тонкой рамкой и скруглением 16. */
 @Composable
 fun Panel(modifier: Modifier = Modifier, padding: Dp = 20.dp, content: @Composable ColumnScope.() -> Unit) {

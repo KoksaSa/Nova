@@ -1,6 +1,7 @@
 package ai.nova.desktop
 
 import ai.nova.core.util.Logger
+import ai.nova.desktop.voice.AudioDevices
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -8,7 +9,6 @@ import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import javax.sound.sampled.AudioFormat
-import javax.sound.sampled.AudioSystem
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
@@ -37,7 +37,7 @@ class ReminderAlerts(private val c: DesktopContainer) {
         val alert = Alert(UUID.randomUUID().toString(), title, text, note, routine, c.time.now())
         // Больше четырёх сразу не показываем: старые уходят, их видно в «Планах → Прошедшие».
         _alerts.update { (it + alert).takeLast(4) }
-        if (c.settings.value.reminderSound) Chime.play()
+        if (c.settings.value.reminderSound) Chime.play(c.settings.value.speaker)
     }
 
     fun dismiss(key: String) = _alerts.update { list -> list.filterNot { it.key == key } }
@@ -57,7 +57,7 @@ class ReminderAlerts(private val c: DesktopContainer) {
 
     /** Короткий мягкий сигнал из двух нот — без звуковых файлов, не зависит от системных звуков. */
     object Chime {
-        fun play() {
+        fun play(device: String = AudioDevices.SYSTEM) {
             Thread({
                 runCatching {
                     val rate = 44_100f
@@ -74,8 +74,8 @@ class ReminderAlerts(private val c: DesktopContainer) {
                     }
                     val bytes = ByteArray(samples.size * 2)
                     samples.forEachIndexed { i, v -> bytes[2 * i] = v.toByte(); bytes[2 * i + 1] = (v shr 8).toByte() }
-                    AudioSystem.getSourceDataLine(format).use { line ->
-                        line.open(format); line.start()
+                    AudioDevices.openPlayback(device, format).use { line ->
+                        line.start()
                         line.write(bytes, 0, bytes.size)
                         line.drain()
                     }

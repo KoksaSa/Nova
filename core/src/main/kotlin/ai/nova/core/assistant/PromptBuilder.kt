@@ -92,7 +92,9 @@ object PromptBuilder {
         appendLine()
         if (memories.isNotEmpty()) {
             appendLine("Что известно о пользователе (долгосрочная память):")
-            memories.forEach { appendLine("- ${it.content.take(200)}") }
+            // Служебный JSON старых версий показываем по-русски, иначе модель повторяет его в ответе вслух.
+            memories.map { ai.nova.core.shopping.ShoppingFact.readable(it.content) }.distinct()
+                .forEach { appendLine("- ${it.take(200)}") }
             appendLine()
         }
         if (candidates.isEmpty()) {

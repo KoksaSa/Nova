@@ -158,4 +158,107 @@ do $$ begin
 end $$;
 commit;
 
+-- 6. Связка устройств по QR: компьютер без входа создаёт заявку, телефон подтверждает её,
+--    компьютер забирает одноразовый вход кодом и секретом. Повторно забрать нельзя.
+begin;
+set local role anon;
+select set_config('request.jwt.claims', '{"role":"anon"}', true) \g /dev/null
+
+-- Компьютер: код проверяется, заявка создаётся без входа.
+do $$
+begin
+  begin
+    perform public.device_link_create('BAD', repeat('a', 64), 300);
+    raise exception 'принят некорректный код';
+  exception when invalid_parameter_value then null;
+  end;
+  perform public.device_link_create('ABCD2345', repeat('a', 64), 300);
+end $$;
+
+-- Телефон ещё не подтвердил — забирать нечего.
+do $$ begin
+  assert (select count(*) from public.device_link_claim('ABCD2345', repeat('a', 64))) = 0, 'вход выдан без подтверждения';
+end $$;
+
+-- Телефон (вошедший пользователь) подтверждает код.
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"aaaaaaaa-0000-0000-0000-000000000001","role":"authenticated"}', true) \g /dev/null
+do $$
+begin
+  assert public.device_link_confirm('ZZZZ9999', repeat('t', 32)) = false, 'подтверждён несуществующий код';
+  -- Вместе с подтверждением телефон передаёт ключ шифрования, завёрнутый в секрет из QR.
+  assert public.device_link_confirm('ABCD2345', repeat('t', 32), 'wrapped-key-blob') = true, 'код не подтвердился';
+  -- Второй раз тот же код подтвердить нельзя: заявка уже заполнена.
+  assert public.device_link_confirm('ABCD2345', repeat('u', 32)) = false, 'код подтверждён дважды';
+end $$;
+
+-- Компьютер забирает вход: только с верным секретом и только один раз.
+set local role anon;
+select set_config('request.jwt.claims', '{"role":"anon"}', true) \g /dev/null
+do $$
+declare v_token text; v_email text; v_blob text; v_again integer;
+begin
+  assert (select count(*) from public.device_link_claim('ABCD2345', repeat('b', 64))) = 0, 'выдан вход по чужому секрету';
+  select token_hash, email, key_blob into v_token, v_email, v_blob from public.device_link_claim('ABCD2345', repeat('a', 64));
+  assert v_token = repeat('t', 32), 'компьютер не получил одноразовый вход';
+  assert v_email = 'alice@example.com', 'в заявке не тот аккаунт';
+  assert v_blob = 'wrapped-key-blob', 'компьютер не получил ключ шифрования';
+  select count(*) into v_again from public.device_link_claim('ABCD2345', repeat('a', 64));
+  assert v_again = 0, 'вход можно забрать повторно';
+end $$;
+
+-- Прямого доступа к таблице и к подтверждению у анонима нет.
+do $$
+begin
+  begin
+    perform count(*) from public.device_links;
+    raise exception 'таблица device_links читается анонимно';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.device_link_confirm('ABCD2345', repeat('t', 32));
+    raise exception 'аноним подтвердил код';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+-- 7. Устройства аккаунта: Алиса видит свои, Боб — только свои; отвязку нельзя снять
+--    отметкой о связи, а повторная привязка (delete + insert) возвращает устройство в список.
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"aaaaaaaa-0000-0000-0000-000000000001","role":"authenticated"}', true) \g /dev/null
+do $$
+begin
+  insert into public.sync_devices (id, name, platform, last_seen)
+  values ('dddddddd-0000-0000-0000-000000000001', 'Pixel 8', 'android', now());
+
+  -- Отметка о связи не должна переписывать чужие поля строки.
+  insert into public.sync_devices (id, name, platform, last_seen)
+  values ('dddddddd-0000-0000-0000-000000000002', 'DESKTOP-NOVA', 'windows', now())
+  on conflict (id) do update set name = excluded.name, platform = excluded.platform, last_seen = excluded.last_seen;
+  update public.sync_devices set revoked = true where id = 'dddddddd-0000-0000-0000-000000000002';
+
+  insert into public.sync_devices (id, name, platform, last_seen)
+  values ('dddddddd-0000-0000-0000-000000000002', 'DESKTOP-NOVA', 'windows', now())
+  on conflict (id) do update set name = excluded.name, platform = excluded.platform, last_seen = excluded.last_seen;
+
+  assert (select revoked from public.sync_devices where id = 'dddddddd-0000-0000-0000-000000000002'),
+    'отметка о связи сняла отвязку';
+  assert (select count(*) from public.sync_devices) = 2, 'Алиса видит не свои устройства';
+end $$;
+
+-- Повторная привязка: строка удаляется и создаётся заново — отвязки больше нет.
+delete from public.sync_devices where id = 'dddddddd-0000-0000-0000-000000000002';
+insert into public.sync_devices (id, name, platform, last_seen)
+values ('dddddddd-0000-0000-0000-000000000002', 'DESKTOP-NOVA', 'windows', now());
+do $$ begin
+  assert not (select revoked from public.sync_devices where id = 'dddddddd-0000-0000-0000-000000000002'),
+    'после повторной привязки устройство всё ещё отвязано';
+end $$;
+
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"bbbbbbbb-0000-0000-0000-000000000002","role":"authenticated"}', true) \g /dev/null
+do $$ begin
+  assert (select count(*) from public.sync_devices) = 0, 'Боб видит чужие устройства';
+end $$;
+commit;
+
 \echo 'RLS и серверные правила синхронизации: все проверки пройдены'

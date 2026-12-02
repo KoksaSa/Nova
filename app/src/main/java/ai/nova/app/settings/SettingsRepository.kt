@@ -150,6 +150,8 @@ data class AppSettings(
     val speechPitch: Float = 1.0f,
     /** Громкость встроенного голоса Нова (1.0 — полная; громкость телефона не меняется). */
     val speechVolume: Float = 1.0f,
+    /** Свои ударения для голоса Нова: «Са́нька» или «С+анька», по слову на строку. */
+    val speechStress: String = "",
     /** Имя голоса синтезатора; пусто — голос по умолчанию для русского. */
     val voiceName: String = "",
     /** Синтезатор речи (пакет движка); пусто — системный по умолчанию. */
@@ -159,7 +161,7 @@ data class AppSettings(
     /** Кто говорит: auto — встроенный «Голос Нова», если скачан, иначе проверенный синтезатор телефона. */
     val voiceMode: String = "auto",
     /** Встроенный голос: denis (по умолчанию, лицензия CC0), dmitri, irina, ruslan. */
-    val novaVoice: String = "denis",
+    val novaVoice: String = ai.nova.app.voice.NovaVoiceModels.DEFAULT,
     /** Как зовут пользователя («называй меня …»). */
     val userName: String = "",
     /** Город для погоды, если геолокация недоступна. */
@@ -307,6 +309,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) : ProfileSync 
         val bankPushes = stringPreferencesKey("bank_pushes")
         val pitch = floatPreferencesKey("speech_pitch")
         val volume = floatPreferencesKey("speech_volume")
+        val speechStress = stringPreferencesKey("speech_stress")
         val voice = stringPreferencesKey("voice_name")
         val ttsEngine = stringPreferencesKey("tts_engine")
         val ttsAutoEngine = stringPreferencesKey("tts_auto_engine")
@@ -393,11 +396,12 @@ class SettingsRepository(context: Context, scope: CoroutineScope) : ProfileSync 
             speechRate = p[K.rate] ?: 1.0f,
             speechPitch = p[K.pitch] ?: 1.0f,
             speechVolume = p[K.volume] ?: 1.0f,
+            speechStress = p[K.speechStress] ?: "",
             voiceName = p[K.voice].orEmpty(),
             ttsEngine = p[K.ttsEngine].orEmpty(),
             ttsAutoEngine = p[K.ttsAutoEngine].orEmpty(),
             voiceMode = p[K.voiceMode] ?: "auto",
-            novaVoice = p[K.novaVoice] ?: "denis",
+            novaVoice = p[K.novaVoice] ?: ai.nova.app.voice.NovaVoiceModels.DEFAULT,
             userName = p[K.userName].orEmpty(),
             city = p[K.city].orEmpty(),
             wakeWordEnabled = p[K.wake] ?: false,
@@ -548,6 +552,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) : ProfileSync 
     suspend fun setSpeechPause(v: SpeechPause) = store.edit { it[K.speechPause] = v.id }
     suspend fun setSpeechPitch(v: Float) = store.edit { it[K.pitch] = v.coerceIn(0.5f, 2f) }
     suspend fun setSpeechVolume(v: Float) = store.edit { it[K.volume] = v.coerceIn(0.1f, 1f) }
+    suspend fun setSpeechStress(v: String) = store.edit { it[K.speechStress] = v.take(4000) }
     suspend fun setVoiceName(v: String) = store.edit { it[K.voice] = v }
     /** Смена движка сбрасывает голос: имена голосов у движков разные. */
     suspend fun setTtsEngine(v: String) = store.edit { it[K.ttsEngine] = v; it[K.voice] = "" }

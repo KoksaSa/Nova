@@ -17,14 +17,22 @@ import ai.nova.core.assistant.Persona
 import ai.nova.core.assistant.QuickAdd
 import ai.nova.core.assistant.ReminderScheduler
 import ai.nova.core.assistant.TargetResolver
+import ai.nova.core.auth.AuthManager
+import ai.nova.core.auth.AuthState
+import ai.nova.core.auth.DeviceLinkClient
+import ai.nova.core.auth.SupabaseAuthClient
 import ai.nova.core.backup.BackupService
 import ai.nova.core.data.LocalStore
 import ai.nova.core.db.NovaDatabase
 import ai.nova.core.health.Habits
 import ai.nova.core.model.Reminder
+import ai.nova.core.remote.PostgrestRemote
+import ai.nova.core.remote.RemoteDataSource
 import ai.nova.core.search.SearchService
 import ai.nova.core.skills.SkillHost
 import ai.nova.core.skills.Skills
+import ai.nova.core.sync.SyncEngine
+import ai.nova.core.sync.SyncStatus
 import ai.nova.core.util.Logger
 import ai.nova.core.util.SystemTimeSource
 import ai.nova.desktop.llm.LocalLlm
@@ -42,6 +50,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Properties
@@ -70,6 +79,9 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         install(HttpTimeout) { requestTimeoutMillis = 60_000; connectTimeoutMillis = 15_000 }
         expectSuccess = false
     }
+
+    /** Факты из открытых источников для ответов на любые вопросы: без ключей и настроек. */
+    val research = ai.nova.core.skills.ResearchService(http)
 
     /**
      * Локальная модель на компьютере: llama.cpp и GGUF-файл в папке данных.
@@ -158,6 +170,7 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         habits = Habits(store.habits, time),
         onPersona = { p -> settings.update { it.copy(persona = p.wire) } },
         localChat = llm.chat,
+        research = research,
         expensesBetween = { a, b -> store.expenses.between(a, b) },
         agent = agentCore,
         cooking = store.cooking,
@@ -264,14 +277,171 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
     val alerts = ReminderAlerts(this)
 
     /** Резервная копия — тот же формат, что на телефоне: копию с телефона можно восстановить здесь и наоборот. */
-    val backup = BackupService(store, DesktopBackupExtras(settings), System.getProperty("jpackage.app-version") ?: "dev")
+    val backup = BackupService(store, DesktopBackupExtras(settings), AppVersion.current)
 
     val updates = UpdateChecker(http)
+
+    // --- Аккаунт и синхронизация ------------------------------------------------
+    // Адрес и ключ сервера вшиты в сборку: пользователю не нужно ничего вводить.
+    // Аккаунт нужен только для синхронизации с телефоном — без него всё работает локально.
+
+    private val supabase = DesktopSupabase.config()
+
+    val auth = AuthManager(
+        clientProvider = { supabase.takeIf { it.isConfigured }?.let { SupabaseAuthClient(http, it) } },
+        store = DesktopSessionStore(secrets),
+        time = time,
+    )
+
+    private val deviceLink: DeviceLinkClient? = supabase.takeIf { it.isConfigured }?.let { DeviceLinkClient(http, it) }
+
+    /**
+     * Ключ шифрования данных: в базе только шифротекст. На Windows ключ лежит в защищённом
+     * хранилище пользователя (DPAPI), поэтому после первого входа пароль не спрашивается.
+     */
+    val dataKeys = ai.nova.core.crypto.DataKeyStore(
+        cache = object : ai.nova.core.crypto.DataKeyStore.KeyCache {
+            override fun get(accountId: String): ByteArray? = secrets.get("data_key_$accountId")
+                ?.let { runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull() }
+
+            override fun put(accountId: String, key: ByteArray?) {
+                secrets.put("data_key_$accountId", key?.let { java.util.Base64.getEncoder().encodeToString(it) })
+            }
+        },
+        keys = { ai.nova.core.crypto.AccountKeyStore(http, supabase) { force -> auth.accessToken(force) } },
+    )
+
+    /** Развернуть ключ паролем аккаунта (новый компьютер или после «удалить из облака»). */
+    suspend fun unlockEncryption(password: String): Boolean {
+        val id = auth.userId ?: return false
+        // Сначала убеждаемся, что пароль верный: ключ заворачивается в него, и опечатка
+        // сделала бы облачную копию нечитаемой на других устройствах.
+        if (!auth.verifyPassword(password)) return false
+        val created = runCatching { dataKeys.unlock(id, password) }.getOrNull() ?: return false
+        // Ключ появился впервые: старые записи в базе лежат открытым текстом — отправляем их заново.
+        if (created) runCatching { store.markAllDirty() }
+        // Пароль введён вручную — явный вход: устройство снова в списке аккаунта.
+        deviceIdentity()?.let { me -> runCatching { deviceRegistry.register(me) } }
+        return true
+    }
+
+    // --- Устройства аккаунта ---
+
+    /** Телефон и компьютеры, которые синхронизируются с аккаунтом. */
+    val deviceRegistry: ai.nova.core.sync.RemoteDeviceRegistry
+        get() = ai.nova.core.sync.RemoteDeviceRegistry(PostgrestRemote(http, supabase) { force -> auth.accessToken(force) })
+
+    /** Постоянный id компьютера и понятное имя: так он виден в списке на телефоне. */
+    fun deviceIdentity(): ai.nova.core.sync.DeviceIdentity? {
+        if (auth.userId == null) return null
+        val id = secrets.get(DEVICE_ID) ?: java.util.UUID.randomUUID().toString().also { secrets.put(DEVICE_ID, it) }
+        return ai.nova.core.sync.DeviceIdentity(id, deviceName(), platform())
+    }
+
+    private fun deviceName(): String {
+        val env = System.getenv("COMPUTERNAME") ?: System.getenv("HOSTNAME")
+        val host = env?.takeIf { it.isNotBlank() }
+            ?: runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull()
+        return host?.takeIf { it.isNotBlank() }?.take(60) ?: "Компьютер"
+    }
+
+    private fun platform(): String = when {
+        System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true) -> "windows"
+        System.getProperty("os.name").orEmpty().startsWith("Mac", ignoreCase = true) -> "macos"
+        else -> "linux"
+    }
+
+    private val deviceSync by lazy {
+        ai.nova.core.sync.DeviceSync(
+            engine = syncEngine,
+            devices = { deviceRegistry },
+            identity = { deviceIdentity() },
+            onRevoked = {
+                pairing.cancel()
+                Logger.w("Sync", "Устройство отвязано от аккаунта — выходим и забываем ключ")
+                dataKeys.forget()
+                auth.signOut()
+            },
+        )
+    }
+
+    /** Устройства для показа: отвязанные в списке не нужны. */
+    suspend fun syncedDevices(): List<ai.nova.core.sync.SyncDevice> =
+        runCatching { deviceRegistry.list().filter { !it.revoked } }.getOrDefault(emptyList())
+
+    /** Отвязать устройство: при следующем обмене оно выйдет из аккаунта и забудет ключ. */
+    suspend fun unlinkDevice(id: String): Boolean = runCatching { deviceRegistry.revoke(id) }.isSuccess
+
+    private val profile = DesktopProfile(settings)
+
+    val syncEngine = SyncEngine(
+        local = store,
+        remote = object : RemoteDataSource {
+            // Сессия может обновиться между вызовами — клиент создаётся на каждый запрос.
+            private fun remote() = ai.nova.core.crypto.EncryptedRemote(
+                PostgrestRemote(http, supabase) { force -> auth.accessToken(force) },
+            ) { dataKeys.key() }
+            override suspend fun upsert(table: String, rows: List<kotlinx.serialization.json.JsonObject>) = remote().upsert(table, rows)
+            override suspend fun fetchChanges(table: String, since: java.time.Instant?, afterId: String?, limit: Int) =
+                remote().fetchChanges(table, since, afterId, limit)
+            override suspend fun fetchSingle(table: String) = remote().fetchSingle(table)
+        },
+        profile = profile,
+        userId = { auth.userId },
+    )
+
+    val syncStatus: StateFlow<SyncStatus> get() = syncEngine.status
+
+    /** Связка с телефоном по QR: код на экране, подтверждение на телефоне. */
+    val pairing = DevicePairingController(
+        client = { deviceLink },
+        auth = auth,
+        scope = scope,
+        onKey = { key -> auth.userId?.let { dataKeys.adopt(it, key) } },
+        onLinked = {
+            // Явная связка: компьютер снова в списке аккаунта, даже если его отвязывали.
+            deviceIdentity()?.let { me -> runCatching { deviceRegistry.register(me) } }
+            syncNow()
+        },
+    )
+
+    /** Синхронизировать вручную (кнопка в «Аккаунте») или сразу после связки. */
+    suspend fun syncNow() {
+        if (auth.userId == null) return
+        deviceSync.sync().let { report ->
+            when {
+                report.ok -> Logger.i("Sync", "Обмен с сервером: получено ${report.pulled}, отправлено ${report.pushed}")
+                report.offline -> Logger.w("Sync", "Нет связи с сервером: ${report.error}")
+                else -> Logger.w("Sync", "Синхронизация не удалась: ${report.error}")
+            }
+        }
+    }
+
+    suspend fun signOut() {
+        pairing.cancel()
+        auth.signOut()
+    }
 
     init {
         // Модель была включена в прошлый раз — поднимаем её в фоне, не задерживая окно.
         val s = settings.value
         if (s.localModelOn) scope.launch { llm.start(LocalModels.byId(s.localModelId)) }
+
+        // Аккаунт и обмен с телефоном: восстанавливаем сессию и сразу подтягиваем изменения.
+        scope.launch {
+            auth.restore()
+            if (auth.state.value is AuthState.SignedIn) {
+                auth.userId?.let { dataKeys.restore(it) }
+                syncNow()
+            }
+        }
+        // Пока приложение открыто, раз в десять минут забираем изменения с телефона.
+        scope.launch {
+            while (isActive) {
+                kotlinx.coroutines.delay(SYNC_PERIOD_MS)
+                if (auth.state.value is AuthState.SignedIn) syncNow()
+            }
+        }
     }
 
     /** Выход из программы: остановить голос и фоновые задачи, закрыть сеть и базу. */
@@ -285,6 +455,12 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
     }
 
     companion object {
+        /** Как часто подтягивать изменения с телефона, пока окно открыто. */
+        private const val SYNC_PERIOD_MS = 10 * 60 * 1000L
+
+        /** Постоянный id этого компьютера в списке устройств аккаунта. */
+        private const val DEVICE_ID = "sync_device_id"
+
         /** %APPDATA%\Nova на Windows, ~/.nova на остальных системах. */
         fun defaultDataDir(): File {
             val appData = System.getenv("APPDATA")

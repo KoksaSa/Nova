@@ -2,6 +2,8 @@ package ai.nova.desktop
 
 import ai.nova.core.assistant.QuickAdd
 import ai.nova.core.util.Logger
+import ai.nova.desktop.voice.Mojibake
+import ai.nova.desktop.voice.Resampler
 import ai.nova.desktop.voice.SpeechOutput
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
@@ -142,6 +144,44 @@ class DesktopInfraTest {
         assertFalse(UpdateChecker.newer("2.11.0", "2.11.0"))
         assertFalse(UpdateChecker.newer("2.10.5", "2.11.0"))
         assertFalse(UpdateChecker.newer("2.11.0-beta.1", "2.11.0"))
+    }
+
+    @Test fun installedVersionMatchesBuildVersion() {
+        // Раньше версия по умолчанию была «2.13.0»: установленная 3.6.0 считала себя старой и предлагала
+        // обновиться до себя же. Проверяем, что «О программе» показывает настоящую версию сборки.
+        val source = listOf("../app/build.gradle.kts", "app/build.gradle.kts").map(::File).first { it.isFile }
+        val expected = assertNotNull(
+            Regex("""val APP_VERSION = "([^"]+)"""").find(source.readText())?.groupValues?.get(1),
+            "не нашёл APP_VERSION в ${source.path}",
+        )
+        assertEquals(expected, AppVersion.current)
+    }
+
+    @Test fun garbledRecognitionTextIsRepaired() {
+        // Так выглядит русская фраза, если UTF-8 из Vosk раскодировали как ANSI-кодовую страницу Windows.
+        assertEquals("привет", Mojibake.repair("РїСЂРёРІРµС‚"))
+        assertEquals("Включи музыку", Mojibake.repair("Р’РєР»СЋС‡Рё РјСѓР·С‹РєСѓ"))
+        // Настоящий русский текст и латиница остаются как есть.
+        assertEquals("включи музыку", Mojibake.repair("включи музыку"))
+        assertEquals("Сергей Смирнов", Mojibake.repair("Сергей Смирнов"))
+        assertEquals("play music", Mojibake.repair("play music"))
+    }
+
+    @Test fun microphoneResamplerBringsDeviceRateToSixteenKilohertz() {
+        // Микрофон часто умеет только 48 кГц, а Vosk понимает только 16 кГц.
+        val resampler = Resampler(48_000, 16_000)
+        val out = ShortArray(6_000)
+        var produced = 0
+        var peak = 0
+        repeat(3) { chunk ->
+            val input = ShortArray(1_600) { i -> (Math.sin(2 * Math.PI * 440 * (chunk * 1_600 + i) / 48_000.0) * 10_000).toInt().toShort() }
+            val n = resampler.process(input, input.size, out)
+            for (i in 0 until n) peak = maxOf(peak, kotlin.math.abs(out[i].toInt()))
+            produced += n
+        }
+        // 4800 сэмплов на 48 кГц — это 1600 сэмплов на 16 кГц (плюс-минус сэмпл на границах кусков).
+        assertTrue(produced in 1_590..1_610, "пересчитано $produced сэмплов вместо ~1600")
+        assertTrue(peak > 5_000, "сигнал после пересчёта испорчен: пик $peak")
     }
 
     @Test fun newSettingsSurviveRestart() {

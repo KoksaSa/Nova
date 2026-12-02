@@ -1,6 +1,8 @@
 package ai.nova.app.ui.screens
 
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Place
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -108,8 +111,10 @@ import ai.nova.app.ui.components.Hint
 import ai.nova.app.ui.components.NovaField
 import ai.nova.app.ui.components.NovaScreen
 import ai.nova.app.ui.components.MoreToggle
+import ai.nova.app.ui.components.Pill
 import ai.nova.app.ui.components.Pills
 import ai.nova.app.ui.components.PrimaryButton
+import ai.nova.app.ui.components.PromptDialog
 import ai.nova.app.ui.components.RowItem
 import ai.nova.app.ui.components.SecondaryButton
 import ai.nova.app.ui.components.SectionLabel
@@ -124,6 +129,8 @@ import ai.nova.core.ai.AIProviderType
 import ai.nova.core.auth.AuthState
 import ai.nova.core.sync.SyncStatus
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import ai.nova.app.ui.components.captionStyle
@@ -185,6 +192,8 @@ private fun SettingsRoot(c: AppContainer, open: (SettingsPage) -> Unit) {
     val resumeTick = rememberResumeTick()
     val isAssistant = remember(resumeTick) { isDefaultAssistant(context) }
     var guide by remember { mutableStateOf(false) }
+    // После смены имени сменился и голос — а голос с другим словарём заговорит только после перезапуска.
+    var restartVoice by remember { mutableStateOf<ai.nova.app.voice.NovaVoiceModels.Voice?>(null) }
     var edit by remember { mutableStateOf<String?>(null) }
     var placesTick by remember { mutableIntStateOf(0) }
     // Финансовый помощник: раздел виден, только если он стоит на телефоне (и подписан своим ключом).
@@ -192,6 +201,7 @@ private fun SettingsRoot(c: AppContainer, open: (SettingsPage) -> Unit) {
     var financeOn by remember { mutableStateOf(c.finance.enabled()) }
     LaunchedEffect(resumeTick) { finance = c.finance.status() }
     if (guide) AssistantGuideDialog(s.assistantName) { guide = false }
+    restartVoice?.let { v -> ai.nova.app.ui.screens.VoiceRestartDialog(v) { restartVoice = null } }
     when (edit) {
         "name" -> TextDialog(
             "Имя ассистента", s.assistantName,
@@ -204,6 +214,7 @@ private fun SettingsRoot(c: AppContainer, open: (SettingsPage) -> Unit) {
                 val gender = ai.nova.core.nlp.Gender.ofAssistant(v)
                 val voice = c.novaVoiceModels.defaultFor(gender).id
                 if (voice != c.settings.settings.value.novaVoice) c.settings.setNovaVoice(voice)
+                if (c.novaVoiceModels.isReady(voice) && c.novaVoice.needsRestart(voice)) restartVoice = c.novaVoiceModels.voice(voice)
                 if (WakeWordService.running) { WakeWordService.stop(context); WakeWordService.start(context) }
             }
         }
@@ -488,6 +499,18 @@ private fun AccentSwatch(a: AccentColor, selected: Boolean, onClick: () -> Unit)
 
 // ------------------------------------------------------------------ Аккаунт
 
+/** Время последней связи устройства: сегодня — часы, раньше — день и часы. */
+private fun syncTime(at: Instant?): String {
+    if (at == null) return "—"
+    val zoned = at.atZone(ZoneId.systemDefault())
+    val format = if (zoned.toLocalDate() == LocalDate.now()) {
+        DateTimeFormatter.ofPattern("HH:mm")
+    } else {
+        DateTimeFormatter.ofPattern("d MMM, HH:mm", java.util.Locale("ru"))
+    }
+    return format.format(zoned)
+}
+
 @Composable
 private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> Unit) {
     val auth by c.auth.state.collectAsStateWithLifecycle()
@@ -495,16 +518,41 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
     val scope = rememberCoroutineScope()
     var pending by remember { mutableIntStateOf(0) }
     var refresh by remember { mutableIntStateOf(0) }
-    LaunchedEffect(sync, refresh) { pending = c.store.pendingChanges() }
+    var devices by remember { mutableStateOf<List<ai.nova.core.sync.SyncDevice>?>(null) }
+    var unlinking by remember { mutableStateOf<String?>(null) }
+    val me = remember { c.deviceIdentity() }
+    LaunchedEffect(sync, refresh) {
+        pending = c.store.pendingChanges()
+        devices = c.syncedDevices()
+    }
     var confirmOut by remember { mutableStateOf(false) }
     var outError by remember { mutableStateOf<String?>(null) }
     var advancedServer by rememberSaveable { mutableStateOf(false) }
+    var scanner by remember { mutableStateOf(false) }
+    var keyTick by remember { mutableIntStateOf(0) }
+    var keyPrompt by remember { mutableStateOf(false) }
+    var keyPassword by remember { mutableStateOf("") }
+    var keyError by remember { mutableStateOf<String?>(null) }
+    var confirmDisconnect by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var wipeBusy by remember { mutableStateOf(false) }
+    var wipeMessage by remember { mutableStateOf<String?>(null) }
+    if (scanner) {
+        QrLinkScreen(c, onClose = { scanner = false }, onDone = { refresh++ })
+        return
+    }
     NovaScreen(title = "Аккаунт", subtitle = "Синхронизация между устройствами", onBack = onBack) {
         item(key = "account") {
             when (val a = auth) {
                 is AuthState.SignedIn -> {
+                    // Состояние ключа читается в композиции: после ввода пароля экран должен обновиться.
+                    val unlocked = remember(keyTick) { c.dataKeys.unlocked }
                     Group(Modifier.padding(top = 4.dp)) {
                         ValueItem("Аккаунт", a.email)
+                        GroupDivider()
+                        ValueItem("Ключ шифрования", if (unlocked) "на этом устройстве ✓" else "нужен пароль", onClick = {
+                            if (!unlocked) { keyPrompt = true; keyError = null }
+                        })
                         GroupDivider()
                         ValueItem("Не отправлено", "$pending")
                         GroupDivider()
@@ -515,12 +563,78 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
                                 DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(it)
                             }.orEmpty() + if (st.report.ok) " ✓" else " — ${st.report.error}"
                         }
-                        ValueItem("Синхронизация", status)
+                        ValueItem("Последний обмен", status)
+                    }
+                    if (!unlocked) {
+                        Hint("Записи в базе зашифрованы ключом, которого нет на сервере. Введите пароль аккаунта, чтобы развернуть ключ на этом устройстве.")
+                        PrimaryButton("Ввести пароль", { keyPrompt = true; keyError = null }, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth())
+                    }
+                    SectionLabel("Устройства")
+                    Group(Modifier.padding(top = 2.dp)) {
+                        val list = devices
+                        when {
+                            list == null -> RowItem(title = "Загружаю список…")
+                            list.isEmpty() -> RowItem(
+                                title = c.deviceIdentity()?.name ?: "Это устройство",
+                                subtitle = "Пока только оно: список пополнится после обмена с сервером",
+                                trailing = { Text("это устройство", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            )
+                            else -> list.forEachIndexed { index, d ->
+                                if (index > 0) GroupDivider()
+                                RowItem(
+                                    title = "${d.name.ifBlank { if (d.platform == "windows") "Компьютер" else "Устройство" }} · ${syncTime(d.lastSeen)}",
+                                    trailing = if (d.id == me?.id) {
+                                        { Text("это устройство", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                    } else {
+                                        {
+                                            Pill(
+                                                text = if (unlinking == d.id) "Отвязываю…" else "Отвязать",
+                                                color = MaterialTheme.colorScheme.error,
+                                                onClick = if (unlinking == null) ({
+                                                    scope.launch {
+                                                        unlinking = d.id
+                                                        c.unlinkDevice(d.id)
+                                                        devices = c.syncedDevices()
+                                                        unlinking = null
+                                                    }
+                                                }) else null,
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Hint("Отвязанное устройство выйдет из аккаунта при следующем обмене и забудет ключ. Записи на телефоне остаются.")
+                    Group(Modifier.padding(top = 12.dp)) {
+                        RowItem(
+                            title = "Подключить компьютер",
+                            subtitle = "Вход на Windows по QR-коду — без пароля и без ключа",
+                            icon = Icons.Rounded.QrCode2,
+                            onClick = { scanner = true },
+                        )
                     }
                     Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PrimaryButton("Синхронизировать", { scope.launch { c.syncEngine.sync(); c.rescheduleReminders(); refresh++ } }, enabled = sync !is SyncStatus.Running)
+                        PrimaryButton("Синхронизировать", { scope.launch { c.syncNow(); c.rescheduleReminders(); refresh++ } }, enabled = sync !is SyncStatus.Running)
                         SecondaryButton("Выйти", { confirmOut = true })
                     }
+                    SectionLabel("Управление синхронизацией")
+                    Group {
+                        RowItem(
+                            title = "Отключить синхронизацию",
+                            subtitle = "Записи останутся на телефоне, обмен с облаком прекратится",
+                            icon = Icons.Rounded.CloudOff,
+                            onClick = { confirmDisconnect = true },
+                        )
+                        GroupDivider(inset = 66.dp)
+                        RowItem(
+                            title = "Удалить данные из облака",
+                            subtitle = "Записи этого аккаунта исчезнут с сервера, на телефоне останутся",
+                            icon = Icons.Rounded.DeleteOutline,
+                            onClick = { confirmDelete = true },
+                        )
+                    }
+                    Hint("Нова не может прочитать ваши записи: ключ хранится только на ваших устройствах. Если пароль утерян и ключа нет ни на одном устройстве, расшифровать облачную копию невозможно — локальные записи на телефоне при этом целы.")
                 }
                 else -> {
                     Hint("Сейчас данные хранятся только на этом устройстве. Войдите, чтобы они синхронизировались между телефонами и сохранялись в облаке.")
@@ -534,6 +648,64 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
             SectionLabel("Сервер")
             ServerConfig(c)
         }
+    }
+    if (keyPrompt) {
+        PromptDialog(
+            title = "Пароль аккаунта",
+            text = "Пароль нужен только чтобы развернуть ключ шифрования. На сервер он не отправляется.",
+            value = keyPassword,
+            onChange = { keyPassword = it },
+            error = keyError,
+            keyboardType = KeyboardType.Password,
+            visualTransformation = PasswordVisualTransformation(),
+            onConfirm = {
+                scope.launch {
+                    val ok = c.unlockEncryption(keyPassword)
+                    if (ok) { keyPassword = ""; keyPrompt = false; keyError = null; keyTick++ }
+                    else keyError = "Пароль не подошёл к сохранённой копии"
+                }
+            },
+            onDismiss = { keyPrompt = false; keyPassword = ""; keyError = null },
+        )
+    }
+    if (confirmDisconnect) {
+        ConfirmDialog(
+            title = "Отключить синхронизацию?",
+            text = "Нова выйдет из аккаунта на этом телефоне. Все записи останутся и продолжат работать без облака. Подключить аккаунт снова можно в любой момент.",
+            confirm = "Отключить",
+            onConfirm = {
+                confirmDisconnect = false
+                scope.launch {
+                    c.disconnectSync()
+                    onBack()
+                }
+            },
+            onDismiss = { confirmDisconnect = false },
+        )
+    }
+    if (confirmDelete) {
+        ConfirmDialog(
+            title = "Удалить данные из облака?",
+            text = wipeMessage ?: "Записи этого аккаунта будут удалены с сервера, а также ключ шифрования. На этом телефоне всё останется. Действие необратимо.",
+            confirm = if (wipeBusy) "Удаляю…" else "Удалить",
+            onConfirm = {
+                if (wipeBusy) return@ConfirmDialog
+                wipeBusy = true
+                scope.launch {
+                    val result = c.deleteCloudData()
+                    wipeBusy = false
+                    if (result.isSuccess) {
+                        confirmDelete = false
+                        wipeMessage = null
+                        onBack()
+                    } else {
+                        wipeMessage = "Не удалось удалить: ${result.exceptionOrNull()?.message ?: "нет связи"}. Проверьте интернет и попробуйте ещё раз."
+                        confirmDelete = true
+                    }
+                }
+            },
+            onDismiss = { if (!wipeBusy) { confirmDelete = false; wipeMessage = null } },
+        )
     }
     if (confirmOut) {
         ConfirmDialog(
@@ -581,6 +753,14 @@ fun ServerConfig(c: AppContainer) {
             }
         }
     }
+    Hint(
+        "Своя база — если не хотите пользоваться общим сервером.\n" +
+            "1. Создайте проект на supabase.com (бесплатного тарифа достаточно).\n" +
+            "2. В разделе SQL Editor по очереди выполните файлы из папки supabase/migrations — они создают таблицы и правила доступа.\n" +
+            "3. Скопируйте Project URL и publishable (anon) key из Settings → API.\n" +
+            "4. Вставьте их выше и нажмите «Применить».\n" +
+            "5. Войдите в аккаунт заново — ключ шифрования создастся уже для новой базы, старые записи останутся на телефоне.",
+    )
 }
 
 // ------------------------------------------------------------------ Разрешения

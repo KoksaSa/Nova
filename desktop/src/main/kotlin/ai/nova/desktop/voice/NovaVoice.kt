@@ -19,7 +19,6 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import javax.sound.sampled.AudioFormat
-import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.SourceDataLine
 
 /**
@@ -43,6 +42,9 @@ class NovaVoice(private val dataDir: File) {
 
     private val states = VOICES.associate { it.id to MutableStateFlow<State>(if (isReady(it.id)) State.Ready else State.Missing) }
     fun state(id: String): StateFlow<State> = states[id] ?: states.getValue(DEFAULT)
+
+    /** Выбранные колонки (id из [AudioDevices]); пусто — устройство по умолчанию. */
+    @Volatile var outputDeviceId: String = ""
 
     @Volatile private var engine: OfflineTts? = null
     @Volatile private var loadedId: String? = null
@@ -170,7 +172,7 @@ class NovaVoice(private val dataDir: File) {
         }, "nova-voice-synth").apply { isDaemon = true; start() }
         val format = AudioFormat(rate.toFloat(), 16, 1, true, false)
         val out = try {
-            AudioSystem.getSourceDataLine(format).also { it.open(format, rate); it.start() }
+            AudioDevices.openPlayback(outputDeviceId, format).also { it.start() }
         } catch (e: Exception) {
             Logger.w(TAG, "Нет устройства для звука", e)
             stopped = true; producer.join(2000)

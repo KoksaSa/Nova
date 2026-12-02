@@ -57,6 +57,7 @@ sealed class AuthException(message: String) : Exception(message) {
     class InvalidEmail : AuthException("Некорректный email.")
     class RateLimited : AuthException("Слишком много попыток. Подождите немного.")
     class SessionExpired : AuthException("Сессия истекла — войдите снова.")
+    class LinkExpired : AuthException("Код связки истёк. Обновите QR на компьютере и отсканируйте заново.")
     class Network : AuthException("Нет связи с сервером. Проверьте интернет.")
     class Server(detail: String) : AuthException("Ошибка сервера авторизации: $detail")
 }
@@ -142,18 +143,21 @@ class SupabaseAuthClient(private val http: HttpClient, private val config: Supab
         }
     }
 
-    private fun parseSession(json: JsonObject): AuthSession {
-        val user = json["user"]?.jsonObject ?: throw AuthException.Server("нет данных пользователя")
-        val expiresAt = json["expires_at"]?.jsonPrimitive?.longOrNull
-            ?: (System.currentTimeMillis() / 1000 + (json["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600))
-        return AuthSession(
-            accessToken = json["access_token"]?.jsonPrimitive?.contentOrNull ?: throw AuthException.Server("нет access_token"),
-            refreshToken = json["refresh_token"]?.jsonPrimitive?.contentOrNull ?: throw AuthException.Server("нет refresh_token"),
-            expiresAt = expiresAt,
-            userId = user["id"]?.jsonPrimitive?.contentOrNull ?: throw AuthException.Server("нет id пользователя"),
-            email = user["email"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-        )
-    }
+    private fun parseSession(json: JsonObject): AuthSession = authSession(json)
+}
+
+/** Разбор ответа GoTrue со сессией: им пользуются и вход по паролю, и вход по QR. */
+internal fun authSession(json: JsonObject): AuthSession {
+    val user = json["user"]?.jsonObject ?: throw AuthException.Server("нет данных пользователя")
+    val expiresAt = json["expires_at"]?.jsonPrimitive?.longOrNull
+        ?: (System.currentTimeMillis() / 1000 + (json["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600))
+    return AuthSession(
+        accessToken = json["access_token"]?.jsonPrimitive?.contentOrNull ?: throw AuthException.Server("нет access_token"),
+        refreshToken = json["refresh_token"]?.jsonPrimitive?.contentOrNull ?: throw AuthException.Server("нет refresh_token"),
+        expiresAt = expiresAt,
+        userId = user["id"]?.jsonPrimitive?.contentOrNull ?: throw AuthException.Server("нет id пользователя"),
+        email = user["email"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+    )
 }
 
 sealed interface AuthState {
@@ -196,13 +200,36 @@ class AuthManager(
         return result
     }
 
+    /**
+     * Войти сессией, полученной не паролем (связка устройств по QR): телефон подтвердил код,
+     * компьютер забрал одноразовый вход и обменял его на свою сессию.
+     */
+    suspend fun adopt(session: AuthSession) = setSession(session)
+
     suspend fun resetPassword(email: String) {
         (clientProvider() ?: throw AuthException.NotConfigured()).resetPassword(email)
     }
 
+    /**
+     * Тот ли это пароль. Проверка нужна перед ключом шифрования: ключ заворачивается в пароль,
+     * и опечатка при создании сделала бы облачную копию нечитаемой. Текущая сессия не меняется.
+     */
+    suspend fun verifyPassword(password: String): Boolean {
+        val client = clientProvider() ?: return false
+        val email = session?.email ?: return false
+        return try {
+            client.signIn(email, password)
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     suspend fun signOut() {
-        val current = session
-        setSession(null)
+        // Под той же блокировкой, что и обновление токена: иначе идущий refresh сохранил бы сессию обратно после выхода.
+        val current = mutex.withLock { session.also { setSession(null) } }
         if (current != null) clientProvider()?.signOut(current.accessToken)
     }
 
@@ -220,6 +247,8 @@ class AuthManager(
         val client = clientProvider() ?: return@withLock null
         try {
             val refreshed = client.refresh(current.refreshToken)
+            // Пока шёл запрос, могли выйти из аккаунта или войти заново — чужую сессию не перезаписываем.
+            if (session !== current) return@withLock session?.accessToken
             session = refreshed
             store.save(refreshed)
             refreshed.accessToken

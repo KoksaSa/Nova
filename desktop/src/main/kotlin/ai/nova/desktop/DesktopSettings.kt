@@ -43,6 +43,10 @@ class DesktopSettings(private val file: File) {
         val novaVoice: String = "denis",
         /** Скорость встроенного голоса в процентах: 70…150. */
         val novaSpeed: Int = 100,
+        /** Микрофон для распознавания (id из [ai.nova.desktop.voice.AudioDevices]); пусто — как в системе. */
+        val microphone: String = "",
+        /** Колонки для ответов Нова; пусто — как в системе. */
+        val speaker: String = "",
         // --- Оформление
         /** Цвет Нова: nova, indigo, green… (как на телефоне). */
         val accent: String = "teal",
@@ -62,6 +66,13 @@ class DesktopSettings(private val file: File) {
         val trayHintShown: Boolean = false,
         /** Автозапуск с Windows уже включали при первом запуске (дальше решает пользователь). */
         val autostartOffered: Boolean = false,
+        /** Для какой версии «Что нового» уже показывали; пусто — ещё ни для какой. */
+        val seenVersion: String = "",
+        // --- Общий профиль аккаунта (имя ассистента, основной AI): синхронизируется с телефоном.
+        /** Когда профиль менялся в последний раз, epoch millis; 0 — ещё не менялся. */
+        val profileUpdatedAt: Long = 0,
+        /** Есть изменения, которых ещё нет в облаке. */
+        val profileDirty: Boolean = false,
     )
 
     private val _state = MutableStateFlow(load())
@@ -71,9 +82,26 @@ class DesktopSettings(private val file: File) {
     private val writer = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "nova-settings").apply { isDaemon = true } }
     private val pending = AtomicBoolean(false)
 
+    /**
+     * Изменить настройки. Поля общего профиля (имя ассистента, основной AI) помечаются как изменённые:
+     * их отправит синхронизация, и они приедут на телефон.
+     */
     @Synchronized
-    fun update(change: (Values) -> Values) {
-        val v = change(_state.value)
+    fun update(change: (Values) -> Values) = publish(markProfileChanged(_state.value, change(_state.value)))
+
+    /** Записать значения, приехавшие с сервера: локальные изменения не помечаются. */
+    @Synchronized
+    fun fromServer(v: Values) = publish(v)
+
+    private fun markProfileChanged(before: Values, after: Values): Values {
+        if (after == before) return after
+        val same = after.assistantName == before.assistantName && after.aiProvider == before.aiProvider &&
+            after.aiModel == before.aiModel && after.aiEndpoint == before.aiEndpoint
+        if (same) return after
+        return after.copy(profileUpdatedAt = System.currentTimeMillis(), profileDirty = true)
+    }
+
+    private fun publish(v: Values) {
         if (v == _state.value) return
         _state.value = v
         if (pending.compareAndSet(false, true)) writer.schedule({ pending.set(false); save(_state.value) }, 500, TimeUnit.MILLISECONDS)
@@ -107,6 +135,8 @@ class DesktopSettings(private val file: File) {
             p["voiceMode"] = v.voiceMode
             p["novaVoice"] = v.novaVoice
             p["novaSpeed"] = v.novaSpeed.toString()
+            p["microphone"] = v.microphone
+            p["speaker"] = v.speaker
             p["accent"] = v.accent
             p["reminderPopup"] = v.reminderPopup.toString()
             p["reminderSound"] = v.reminderSound.toString()
@@ -117,6 +147,9 @@ class DesktopSettings(private val file: File) {
             p["windowMaximized"] = v.windowMaximized.toString()
             p["trayHintShown"] = v.trayHintShown.toString()
             p["autostartOffered"] = v.autostartOffered.toString()
+            p["seenVersion"] = v.seenVersion
+            p["profileUpdatedAt"] = v.profileUpdatedAt.toString()
+            p["profileDirty"] = v.profileDirty.toString()
             file.parentFile?.mkdirs()
             // Сначала во временный файл, потом подмена: обрыв питания не оставит настройки пустыми.
             val tmp = File(file.parentFile, file.name + ".tmp")
@@ -149,6 +182,8 @@ class DesktopSettings(private val file: File) {
             voiceMode = p.getProperty("voiceMode")?.takeIf { it == "nova" || it == "windows" } ?: d.voiceMode,
             novaVoice = p.getProperty("novaVoice")?.ifBlank { null } ?: d.novaVoice,
             novaSpeed = p.getProperty("novaSpeed")?.toIntOrNull()?.coerceIn(70, 150) ?: d.novaSpeed,
+            microphone = p.getProperty("microphone").orEmpty(),
+            speaker = p.getProperty("speaker").orEmpty(),
             accent = p.getProperty("accent")?.ifBlank { null } ?: d.accent,
             reminderPopup = p.getProperty("reminderPopup")?.toBooleanStrictOrNull() ?: d.reminderPopup,
             reminderSound = p.getProperty("reminderSound")?.toBooleanStrictOrNull() ?: d.reminderSound,
@@ -159,6 +194,9 @@ class DesktopSettings(private val file: File) {
             windowMaximized = p.getProperty("windowMaximized")?.toBooleanStrictOrNull() ?: false,
             trayHintShown = p.getProperty("trayHintShown")?.toBooleanStrictOrNull() ?: false,
             autostartOffered = p.getProperty("autostartOffered")?.toBooleanStrictOrNull() ?: false,
+            seenVersion = p.getProperty("seenVersion").orEmpty(),
+            profileUpdatedAt = p.getProperty("profileUpdatedAt")?.toLongOrNull() ?: 0L,
+            profileDirty = p.getProperty("profileDirty")?.toBooleanStrictOrNull() ?: false,
         )
     }.getOrDefault(Values())
 }

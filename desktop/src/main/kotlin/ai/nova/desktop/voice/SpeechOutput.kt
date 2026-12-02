@@ -26,6 +26,12 @@ class SpeechOutput {
     @Volatile private var cachedVoices: List<Voice>? = null
     @Volatile private var closed = false
 
+    /**
+     * Куда играть синтез Windows: null — через звук самой Windows (устройство по умолчанию).
+     * Если колонки выбраны в настройках, синтез приходит в память и играет [PcmOutput] на них.
+     */
+    @Volatile internal var playback: PcmOutput? = null
+
     val available: Boolean get() = windows
 
     data class Voice(val name: String, val culture: String) {
@@ -65,6 +71,8 @@ class SpeechOutput {
     /** Произносит текст и ждёт окончания (или [stop]). [voice] пусто — первый русский голос, если есть. */
     fun speak(text: String, voice: String, rate: Int) {
         if (!windows || text.isBlank()) return
+        // Выбраны конкретные колонки — синтез идёт в память и играет выбранное устройство.
+        playback?.let { sink -> if (speakToSink(text, voice, rate, sink)) return }
         val command = "SAY|" + b64(voice) + "|" + rate.coerceIn(-10, 10) + "|" + b64(text.take(3000))
         lock.withLock {
             val w = ensureWorker()
@@ -74,8 +82,30 @@ class SpeechOutput {
         }
     }
 
+    /** Синтез в память с последующим проигрыванием на выбранном устройстве; false — не получилось, пусть говорит Windows. */
+    private fun speakToSink(text: String, voice: String, rate: Int, sink: PcmOutput): Boolean = lock.withLock {
+        val w = ensureWorker() ?: return@withLock false
+        val command = "SAYW|" + b64(voice) + "|" + rate.coerceIn(-10, 10) + "|" + b64(text.take(3000))
+        val answer = w.call(command)
+        if (answer == null) {
+            Logger.w(TAG, "Синтезатор не ответил — читаю через звук Windows")
+            return@withLock false
+        }
+        answer.firstOrNull { it.startsWith("ERR ") }?.let {
+            Logger.w(TAG, "Синтезатор: ${it.removePrefix("ERR ")}")
+            return@withLock false
+        }
+        val pcm = answer.firstOrNull { it.length > 64 }?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
+        if (pcm == null || pcm.size < 2) return@withLock false
+        val samples = ShortArray(pcm.size / 2) { i ->
+            ((pcm[2 * i].toInt() and 0xff) or (pcm[2 * i + 1].toInt() shl 8)).toShort()
+        }
+        sink.play(samples, STREAM_RATE)
+    }
+
     /** Замолчать сейчас же. */
     fun stop() {
+        playback?.stop()
         val w = worker ?: return
         worker = null
         w.kill()
@@ -150,6 +180,9 @@ class SpeechOutput {
     private companion object {
         const val TAG = "SpeechOutput"
 
+        /** Частота синтеза Windows при выводе в память (System.Speech умеет 8/16/22,05/44,1 кГц). */
+        const val STREAM_RATE = 22050
+
         /** Постоянный синтезатор: читает команды построчно, на каждую отвечает строками и END. */
         val WORKER_SCRIPT = """
             ${'$'}ErrorActionPreference = 'Stop'
@@ -176,6 +209,21 @@ class SpeechOutput {
                   if (${'$'}pick) { ${'$'}s.SelectVoice(${'$'}pick.VoiceInfo.Name) }
                   ${'$'}s.Rate = [int]${'$'}p[2]
                   ${'$'}s.Speak([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(${'$'}p[3])))
+                }
+                elseif (${'$'}line.StartsWith('SAYW|')) {
+                  ${'$'}p = ${'$'}line.Split('|')
+                  ${'$'}want = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(${'$'}p[1]))
+                  ${'$'}all = @(${'$'}s.GetInstalledVoices() | Where-Object { ${'$'}_.Enabled })
+                  ${'$'}pick = ${'$'}all | Where-Object { ${'$'}_.VoiceInfo.Name -eq ${'$'}want } | Select-Object -First 1
+                  if (-not ${'$'}pick) { ${'$'}pick = ${'$'}all | Where-Object { ${'$'}_.VoiceInfo.Culture.Name -like 'ru*' } | Select-Object -First 1 }
+                  if (${'$'}pick) { ${'$'}s.SelectVoice(${'$'}pick.VoiceInfo.Name) }
+                  ${'$'}s.Rate = [int]${'$'}p[2]
+                  ${'$'}ms = New-Object System.IO.MemoryStream
+                  ${'$'}fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo($STREAM_RATE, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
+                  ${'$'}s.SetOutputToAudioStream(${'$'}ms, ${'$'}fmt)
+                  try { ${'$'}s.Speak([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(${'$'}p[3]))) }
+                  finally { ${'$'}s.SetOutputToDefaultAudioDevice() }
+                  ${'$'}out.WriteLine([Convert]::ToBase64String(${'$'}ms.ToArray()))
                 }
               } catch { ${'$'}out.WriteLine('ERR ' + ${'$'}_.Exception.Message) }
               ${'$'}out.WriteLine('END'); ${'$'}out.Flush()

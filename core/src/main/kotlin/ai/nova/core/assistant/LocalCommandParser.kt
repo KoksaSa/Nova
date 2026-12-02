@@ -297,6 +297,10 @@ class LocalCommandParser(private val dates: RuDateTimeParser = RuDateTimeParser(
     // Фразы целиком: разговор, справка, время, калькулятор, мозговой штурм
     // =====================================================================
 
+    /** До какого момента короткое «про <категорию>» считаем разговором о возможностях. */
+    @Volatile
+    private var capabilityTopicUntil: Instant = Instant.EPOCH
+
     private fun wholePhrase(text: String, now: Instant, zone: ZoneId): AssistantPlan? {
         val n = RuTokenizer.normalize(text).trimEnd('?', '!', '.')
         val z = now.atZone(zone)
@@ -332,8 +336,17 @@ class LocalCommandParser(private val dates: RuDateTimeParser = RuDateTimeParser(
         ) {
             return AssistantPlan("Меня создал Саня из Новосибирска — вместе с приложением «{name}».", emptyList())
         }
-        if (Regex("""^(что ты умеешь|что ты можешь|помощь|справка|помоги|какие команды|как тобой пользоваться|что умеешь)""").containsMatchIn(n)) {
-            return AssistantPlan(HELP, emptyList())
+        // «Что ты умеешь», «о твоих возможностях с поиском», «а про деньги» — короткий ответ
+        // по категории, а не весь список команд. Категорию можно менять в любой момент:
+        // ответ не запоминается, но пару минут после меню понимаем короткие «про <категорию>»,
+        // иначе «про погоду» звучало бы как рассказ о возможностях вместо прогноза.
+        if (Capabilities.isMenuRequest(n)) {
+            capabilityTopicUntil = now.plusSeconds(TOPIC_WINDOW_SECONDS)
+            return AssistantPlan(Capabilities.menu, emptyList())
+        }
+        Capabilities.answer(text, allowBare = now.isBefore(capabilityTopicUntil))?.let {
+            capabilityTopicUntil = now.plusSeconds(TOPIC_WINDOW_SECONDS)
+            return AssistantPlan(it, emptyList())
         }
         // Бытовые вопросы без интернета: время в другом городе, сколько дней до даты, монетка, перевод единиц.
         DevicePhrases.answer(n, z.toLocalDate())?.let { return AssistantPlan(it, emptyList()) }
@@ -1157,8 +1170,15 @@ class LocalCommandParser(private val dates: RuDateTimeParser = RuDateTimeParser(
             }
             return null
         }
-        val amount = tokens[amountIdx].number?.takeIf { it > 0 } ?: return null
+        val amount = tokens[amountIdx].number?.takeIf { it > 0 && it <= Money.MAX_AMOUNT } ?: return null
         val currencyNext = Money.currencyWords.containsKey(tokens.getOrNull(amountIdx + 1)?.norm)
+        // «Какая игра стала игрой года в 2026 году» — год, а не сумма: без валюты и глагола траты
+        // такое число деньгами не считаем, иначе вопрос превращается в расход.
+        if (!currencyNext && !hasVerb && !explicit && amount >= 1900 && amount <= 2100 &&
+            Regex("""(?:^|\s)(?:год|году|года|годов|годам|годами|годах)(?:\s|$)""").containsMatchIn(n)
+        ) return null
+        // Вопрос — не рассказ о трате.
+        if (original.trim().endsWith("?")) return null
         val desc = descriptionFrom(tokens, amountIdx)
         val categoryHit = ExpenseCategories.categorize(desc.ifEmpty { original }) != ExpenseCategories.OTHER
         val hasPrep = tokens.any { it.norm == "на" || it.norm == "за" }
@@ -1275,6 +1295,9 @@ class LocalCommandParser(private val dates: RuDateTimeParser = RuDateTimeParser(
     }
 
     companion object {
+        /** Сколько держится «разговор о возможностях»: короткое «про деньги» после меню. */
+        private const val TOPIC_WINDOW_SECONDS = 120L
+
         /** Пример времени для подсказки: днём — сегодняшний час через 2 часа, поздно вечером — завтра утром. */
         fun exampleTime(now: Instant, zone: ZoneId): String {
             val z = now.atZone(zone)
@@ -1317,31 +1340,6 @@ class LocalCommandParser(private val dates: RuDateTimeParser = RuDateTimeParser(
         )
         private val MONTH_STEMS = listOf("январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр")
         private val MONTHS_GEN = setOf("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
-
-        private val HELP = """
-            Я работаю прямо на телефоне, даже без интернета. Примеры:
-            • «Какая погода завтра», «курс доллара», «новости», «кто такой Гагарин», «включи радио», «давай в города», «прочитай сообщения»
-            • «Потратила 850 рублей на продукты», «сколько я потратила в этом месяце», «на что я больше всего трачу»
-            • «Добавь задачу купить хлеб на завтра», «что у меня на сегодня», «отметь задачу купить хлеб выполненной»
-            • «Напомни через час выключить плиту», «каждый понедельник в 9 напоминай проверить почту»
-            • «Создай заметку Идеи для дня рождения», «добавь туда настолку», «список покупок: молоко, хлеб, сыр»
-            • «У меня идея: приложение для холодильника», «давай придумаем приложение для склада»
-            • «Запомни, что я люблю зелёный чай», «что ты обо мне знаешь», «как меня зовут?»
-            • «Найди всё про отпуск», «отмени последнее», «исправь последний расход на 900»
-            • «Поставь таймер на 5 минут», «разбуди меня в 7:30 по будням», «включи фонарик», «сколько заряда»
-            • «Открой телеграм», «позвони маме», «следующий трек», «сделай погромче»
-            • «Построй маршрут до вокзала», «как доехать до музея», «отвези домой», «ближайшая аптека», «где поесть»
-            • «Сделай селфи», «включи песню Queen», «включи Кино в Яндекс Музыке», «найди на ютубе…», «добавь в календарь встречу завтра в 15», «включи не беспокоить»
-            • «Текст песни Кино», «аккорды к песне Кино», «поставь лайк на песню Кино»
-            • «Как приготовить плов», «что нужно для теста на хлеб» → «добавь в покупки» и «помоги приготовить» — проведу по шагам
-            • «Сделай скриншот», «заблокируй экран», «домой», «назад», «открой уведомления», «время в Токио»
-            • «Сколько будет 15% от 2000», «сколько дней до нового года», «переведи 5 миль в километры», «подбрось монетку»
-            • «Положила паспорт в ящик» → «где паспорт?», «Саша должен мне 500» → «кто мне должен», «собери список в отпуск»
-            • «Начни зарядку», «итоги недели», «что я делала вчера», «запомни, где я припарковалась», «будь шутливой»
-            • «По будням в 7:30 читай сводку и включай радио» — сценарий, который выполняется сам
-            • «Давление 130 на 85», «вес 68», «спала 7 часов», «показания: холодная вода 345», «гарантия на телевизор до мая 2027»
-            • «Коплю на отпуск 100 тысяч», «что я говорила про ремонт», «запомни слово apple — яблоко», «запиши голосовую заметку»
-        """.trimIndent()
 
         private val JOKES = listOf(
             "Программист ставит на тумбочку два стакана: один с водой — если захочет пить, другой пустой — если не захочет.",

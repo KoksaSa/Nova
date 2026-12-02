@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Русские строки установщика. jpackage добавляет каждый *.wxl из корня каталога, указанного в параметре
+  resource-dir, как файл локализации и просит WiX собрать культуру из атрибута Culture. Отсюда список
+  культур ru-ru и en-us: на русской Windows мастер установки идёт по-русски, на остальных остаётся английский.
+  Стандартные окна WiX (приветствие, выбор папки, ход установки) переводятся средствами WixUIExtension.
+-->
+<WixLocalization Culture="ru-ru" Codepage="1251" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="MainFeatureTitle">Основные компоненты</String>
+  <String Id="DowngradeErrorMessage">Уже установлена более новая версия [ProductName]. Установка более старой версии запрещена, мастер будет закрыт.</String>
+  <String Id="DisallowUpgradeErrorMessage">Уже установлена более старая версия [ProductName]. Обновление поверх неё запрещено, мастер будет закрыт.</String>
+  <String Id="message.install.dir.exist">Папка [INSTALLDIR] уже существует. Установить программу в неё?</String>
+
+  <String Id="ShortcutPromptDlg_Title">Установка [ProductName]</String>
+  <String Id="ShortcutPromptDlgTitle">{\WixUI_Font_Title}Ярлыки</String>
+  <String Id="ShortcutPromptDlgBannerBitmap">WixUI_Bmp_Banner</String>
+  <String Id="ShortcutPromptDlgDescription">Выберите, какие ярлыки создать.</String>
+  <String Id="ShortcutPromptDlgDesktopShortcutControlLabel">Создать ярлык на рабочем столе</String>
+  <String Id="ShortcutPromptDlgStartMenuShortcutControlLabel">Создать ярлык в меню «Пуск»</String>
+
+  <String Id="InstallDirNotEmptyDlg_Title">Установка [ProductName]</String>
+  <String Id="InstallDirNotEmptyDlgInstallDirExistMessage">Папка [INSTALLDIR] уже существует. Установить программу в неё?</String>
+
+  <String Id="ContextMenuCommandLabel">Открыть с помощью [ProductName]</String>
+  <String Id="OsConditionMessage">[ProductName] [ProductVersion] не поддерживается этой версией Windows</String>
+</WixLocalization>

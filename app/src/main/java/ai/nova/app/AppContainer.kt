@@ -60,6 +60,9 @@ class AppContainer(private val context: Context) {
     /** Что Нова сделала: журнал действий, только на этом телефоне. */
     val journal = ai.nova.app.diagnostics.ActionJournal(context)
 
+    /** Факты из открытых источников для ответов на любые вопросы: без ключей и настроек. */
+    val research: ai.nova.core.skills.ResearchService by lazy { ai.nova.core.skills.ResearchService(http) }
+
     /** Клиент создаётся при первом запросе: его загрузка на старте съедала секунды и приводила к ANR. */
     val http: HttpClient by lazy {
         HttpClient(Android) {
@@ -90,6 +93,121 @@ class AppContainer(private val context: Context) {
         time = time,
     )
 
+    /**
+     * Ключ шифрования данных аккаунта: в базе только шифротекст, ключ живёт на устройствах.
+     * На Android он дополнительно зашифрован ключом из Android Keystore.
+     */
+    val dataKeys = ai.nova.core.crypto.DataKeyStore(
+        cache = object : ai.nova.core.crypto.DataKeyStore.KeyCache {
+            override fun get(accountId: String): ByteArray? = secrets.get(KeystoreSecretStore.dataKey(accountId))
+                ?.let { runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull() }
+
+            override fun put(accountId: String, key: ByteArray?) =
+                secrets.put(KeystoreSecretStore.dataKey(accountId), key?.let { java.util.Base64.getEncoder().encodeToString(it) })
+        },
+        keys = { ai.nova.core.crypto.AccountKeyStore(http, supabaseConfig()) { force -> auth.accessToken(force) } },
+    )
+
+    /** Пароль нужен только чтобы развернуть ключ: на устройстве он не сохраняется. */
+    suspend fun unlockEncryption(password: String): Boolean {
+        val id = auth.userId ?: return false
+        // Сначала убеждаемся, что пароль верный: ключ заворачивается в него, и опечатка
+        // сделала бы облачную копию нечитаемой на других устройствах.
+        if (!auth.verifyPassword(password)) return false
+        val created = runCatching { dataKeys.unlock(id, password) }.getOrNull() ?: return false
+        // Ключ появился впервые: старые записи в базе лежат открытым текстом — отправляем их заново.
+        if (created) runCatching { store.markAllDirty() }
+        // Пароль введён вручную — это явный вход: устройство снова попадает в список аккаунта.
+        deviceIdentity()?.let { me -> runCatching { deviceRegistry.register(me) } }
+        return true
+    }
+
+    /** Подхватить ключ, сохранённый на этом телефоне, — вход без пароля после перезапуска. */
+    fun restoreEncryption() {
+        auth.userId?.let { dataKeys.restore(it) }
+    }
+
+    /**
+     * Подтвердить код компьютера, показанный на экране Windows: телефон уже вошёл в аккаунт
+     * и выдаёт компьютеру одноразовый вход. Свои токены телефон никуда не передаёт.
+     *
+     * Если в QR есть секрет компьютера, телефон передаёт ему и ключ шифрования —
+     * иначе компьютер попросит пароль. Сервер видит только шифротекст ключа.
+     */
+    suspend fun linkComputer(scanned: String) {
+        val parsed = ai.nova.core.auth.DeviceLinkCodes.parseQr(scanned)
+            ?: throw ai.nova.core.auth.AuthException.Server("Это не код Нова")
+        val (code, pairingSecret) = parsed
+        val token = auth.accessToken() ?: throw ai.nova.core.auth.AuthException.SessionExpired()
+        val client = supabaseConfig().takeIf { it.isConfigured }
+            ?.let { ai.nova.core.auth.DeviceLinkClient(http, it) }
+            ?: throw ai.nova.core.auth.AuthException.NotConfigured()
+        val keyBlob = pairingSecret?.let { secret ->
+            dataKeys.key()?.let { key ->
+                ai.nova.core.crypto.AccountCrypto.encrypt(key, ai.nova.core.crypto.AccountCrypto.pairingKey(secret))
+            }
+        }
+        client.confirm(code, token, keyBlob)
+    }
+
+    /** Отключить синхронизацию на этом устройстве; записи остаются и работают локально. */
+    suspend fun disconnectSync() {
+        syncScheduler.cancelAll()
+        auth.signOut()
+    }
+
+    // --- Устройства аккаунта ---
+
+    /** Список устройств, которые синхронизируются с этим аккаунтом, и время их последней связи. */
+    val deviceRegistry: ai.nova.core.sync.RemoteDeviceRegistry
+        get() = ai.nova.core.sync.RemoteDeviceRegistry(PostgrestRemote(http, supabaseConfig()) { force -> auth.accessToken(force) })
+
+    /** Постоянный id телефона и понятное имя — так устройство видно в списке на других устройствах. */
+    fun deviceIdentity(): ai.nova.core.sync.DeviceIdentity? {
+        if (auth.userId == null) return null
+        val id = secrets.get(KeystoreSecretStore.DEVICE_ID)
+            ?: java.util.UUID.randomUUID().toString().also { secrets.put(KeystoreSecretStore.DEVICE_ID, it) }
+        return ai.nova.core.sync.DeviceIdentity(id, deviceName(), "android")
+    }
+
+    private fun deviceName(): String {
+        val make = android.os.Build.MANUFACTURER.orEmpty().replaceFirstChar { it.uppercase() }
+        val model = android.os.Build.MODEL.orEmpty()
+        return listOf(make, model).filter { it.isNotBlank() }.joinToString(" ")
+            .ifBlank { "Телефон" }
+            .take(60)
+    }
+
+    /** Синхронизация, которая знает об устройствах: отвязанное устройство выходит из аккаунта. */
+    val deviceSync: ai.nova.core.sync.DeviceSync by lazy {
+        ai.nova.core.sync.DeviceSync(
+            engine = syncEngine,
+            devices = { deviceRegistry },
+            identity = { deviceIdentity() },
+            onRevoked = {
+                syncScheduler.cancelAll()
+                dataKeys.forget()
+                auth.signOut()
+            },
+        )
+    }
+
+    suspend fun syncNow(): ai.nova.core.sync.SyncReport = deviceSync.sync()
+
+    /** Устройства для показа: отвязанные в списке не нужны. */
+    suspend fun syncedDevices(): List<ai.nova.core.sync.SyncDevice> =
+        runCatching { deviceRegistry.list().filter { !it.revoked } }.getOrDefault(emptyList())
+
+    /** Отвязать устройство: при следующем обмене оно выйдет из аккаунта и забудет ключ. */
+    suspend fun unlinkDevice(id: String): Boolean = runCatching { deviceRegistry.revoke(id) }.isSuccess
+
+    /** Удалить данные аккаунта из облака (локальные записи остаются) и выйти. */
+    suspend fun deleteCloudData(): Result<Unit> = runCatching {
+        val id = auth.userId ?: error("Нет входа в аккаунт")
+        ai.nova.core.remote.CloudWipe(http, supabaseConfig()) { force -> auth.accessToken(force) }.wipe(id)
+        disconnectSync()
+    }
+
     /** Резервная копия в зашифрованный файл и восстановление из него. */
     val backup: ai.nova.core.backup.BackupService by lazy {
         ai.nova.core.backup.BackupService(store, ai.nova.app.backup.AppBackupExtras(geo, settings), BuildConfig.VERSION_NAME)
@@ -100,7 +218,10 @@ class AppContainer(private val context: Context) {
         local = store,
         remote = object : ai.nova.core.remote.RemoteDataSource {
             // Конфигурация может меняться в настройках — создаём клиент на каждый вызов.
-            private fun remote() = PostgrestRemote(http, supabaseConfig()) { force -> auth.accessToken(force) }
+            // Строки уходят в базу зашифрованными: без ключа синхронизация не отправляет ничего.
+            private fun remote() = ai.nova.core.crypto.EncryptedRemote(
+                PostgrestRemote(http, supabaseConfig()) { force -> auth.accessToken(force) },
+            ) { dataKeys.key() }
             override suspend fun upsert(table: String, rows: List<kotlinx.serialization.json.JsonObject>) = remote().upsert(table, rows)
             override suspend fun fetchChanges(table: String, since: java.time.Instant?, afterId: String?, limit: Int) = remote().fetchChanges(table, since, afterId, limit)
             override suspend fun fetchSingle(table: String) = remote().fetchSingle(table)
@@ -256,7 +377,7 @@ class AppContainer(private val context: Context) {
             ai.nova.core.ai.LocalChat.systemPrompt(
                 s.assistantName,
                 s.userName.takeIf { n -> n.isNotBlank() },
-                ai.nova.core.assistant.Persona.of(s.persona).personality.skillStyle,
+                ai.nova.core.assistant.Persona.of(s.persona).personality.localPrompt,
             )
         }
     }
@@ -307,6 +428,7 @@ class AppContainer(private val context: Context) {
         onNotUnderstood = { ai.nova.app.diagnostics.Diagnostics.rememberUnknown(context, it) },
         onExecuted = { actions, reply -> journal.log(actions, reply) },
         localChat = offlineLlm,
+        research = research,
         habits = health,
         daySpend = ::daySpend,
         onPersona = { p -> appScope.launch { settings.setPersona(p.wire) } },
@@ -396,10 +518,14 @@ class AppContainer(private val context: Context) {
     val voskEngine = VoskEngine(voskModels)
     val systemStt = AndroidSpeechRecognizerProvider(context)
     val offlineStt = VoskSpeechProvider(voskEngine, voskModels)
+    /** Темп речи под характер: заботливая медленнее, деловая и шутливая быстрее. */
+    private fun personaPace(): Float =
+        ai.nova.core.assistant.Persona.of(settings.settings.value.persona).pace
+
     /** Синтезатор речи подключается только когда понадобится (не при запуске из будильника/синхронизации). */
     private val ttsLazy = lazy { AndroidTtsProvider(
             context,
-            rate = { settings.settings.value.speechRate },
+            rate = { (settings.settings.value.speechRate * personaPace()).coerceIn(0.5f, 2f) },
             pitch = { settings.settings.value.speechPitch },
             voiceName = { settings.settings.value.voiceName },
             engineName = { settings.settings.value.ttsEngine },
@@ -416,14 +542,29 @@ class AppContainer(private val context: Context) {
             val s = settings.settings.value
             novaVoiceModels.effectiveFor(s.novaVoice, ai.nova.core.nlp.Gender.ofAssistant(s.assistantName))
         },
-        rate = { settings.settings.value.speechRate },
+        rate = { (settings.settings.value.speechRate * personaPace()).coerceIn(0.5f, 2f) },
         pitch = { settings.settings.value.speechPitch },
         volume = { settings.settings.value.speechVolume },
+        customStress = { customStress },
+        gender = { ai.nova.core.nlp.Gender.ofAssistant(settings.settings.value.assistantName) },
     )
+
+    /** Свои ударения разбираются один раз на изменение настройки, а не на каждую фразу. */
+    private var customStressRaw: String? = null
+    private var customStressParsed: Map<String, String> = emptyMap()
+    private val customStress: Map<String, String>
+        get() {
+            val raw = settings.settings.value.speechStress
+            if (raw != customStressRaw) { customStressParsed = ai.nova.core.voice.Stress.parseCustom(raw); customStressRaw = raw }
+            return customStressParsed
+        }
     /** Кто озвучивает ответы: встроенный голос или проверенный синтезатор телефона. */
     init {
         // Если приложение закрыли во время приглушения музыки, возвращаем громкость на место.
         appScope.launch(kotlinx.coroutines.Dispatchers.IO) { ai.nova.app.media.MusicDucker.restoreStale(context) }
+        // Словари прошлых версий переезжают в пакеты уже скачанных голосов: без этого голос после
+        // обновления считался бы нескачанным и качал 65 МБ заново.
+        appScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { novaVoiceModels.migrateDicts() } }
     }
 
     val speech = ai.nova.app.voice.SpeechOutput(
@@ -459,7 +600,7 @@ class AppContainer(private val context: Context) {
                 }
             }
             val stopWords = ai.nova.app.voice.StopWordWatcher(context, voskEngine, voskModels)
-            v.stopWatcher = { bargeIn -> stopWords.awaitInterruption(bargeIn) }
+            v.stopWatcher = { bargeIn, name -> stopWords.awaitInterruption(bargeIn, name) }
             v.understands = { engine.understandsLocally(it) }
             v.onStop = { offlineLlm.stop() }
             v.onVoiceReply = { reply ->
@@ -538,6 +679,8 @@ class AppContainer(private val context: Context) {
         warmStoreAsync()
         appScope.launch {
             auth.restore()
+            // Ключ шифрования с прошлого запуска: без него синхронизация не смогла бы расшифровать строки.
+            auth.userId?.let { dataKeys.restore(it) }
             if (settings.current().localOnly && auth.state.value !is AuthState.SignedIn) auth.useLocalOnly()
             ready.complete(Unit)
             _started.value = true
@@ -578,8 +721,19 @@ class AppContainer(private val context: Context) {
             val unmetered = context.getSystemService(android.net.ConnectivityManager::class.java)?.let { cm ->
                 cm.activeNetwork != null && !cm.isActiveNetworkMetered
             } == true
-            if (s.ttsEnabled && unmetered && !novaVoiceModels.anyReady() && runCatching { speech.needsNovaVoice() }.getOrDefault(false)) {
-                novaVoiceModels.download(s.novaVoice)
+            val gender = ai.nova.core.nlp.Gender.ofAssistant(s.assistantName)
+            // Голоса прошлых версий, которых нет в каталоге («Соня», «Ася»): файлы удаляем, выбор переводим на подходящий.
+            val chosen = if (novaVoiceModels.isRetired(s.novaVoice)) novaVoiceModels.defaultFor(gender).id.also { settings.setNovaVoice(it) } else s.novaVoice
+            if (novaVoiceModels.anyReady()) novaVoiceModels.pruneRetired()
+            // Голос нужен, если по-русски говорить нечем — или человек уже пользовался голосом Нова, который мы убрали.
+            val wantsNova = novaVoiceModels.hasRetiredFiles() || runCatching { speech.needsNovaVoice() }.getOrDefault(false)
+            if (s.ttsEnabled && unmetered && !novaVoiceModels.anyReady() && wantsNova) {
+                // Голос — по роду имени ассистента, а не «что лежит в настройках по умолчанию».
+                val id = novaVoiceModels.forDownload(chosen, gender)
+                if (novaVoiceModels.download(id)) {
+                    if (id != chosen) settings.setNovaVoice(id)
+                    novaVoiceModels.pruneRetired()
+                }
             }
         }
     }
@@ -622,6 +776,10 @@ class AppContainer(private val context: Context) {
     }
 
     fun onSignedIn() {
+        // Ключ с прошлого входа на этом телефоне: синхронизация сможет расшифровать данные сразу.
+        auth.userId?.let { dataKeys.restore(it) }
+        // Явный вход: устройство снова в списке аккаунта, даже если его отвязывали раньше.
+        deviceIdentity()?.let { me -> appScope.launch { runCatching { deviceRegistry.register(me) } } }
         syncScheduler.schedulePeriodic()
         syncScheduler.requestSoon(0)
     }

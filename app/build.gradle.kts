@@ -15,11 +15,18 @@ plugins {
 fun config(name: String): String =
     (System.getenv(name) ?: providers.gradleProperty(name).orNull ?: "").trim()
 
+/**
+ * Адрес и публичный ключ Supabase. Значения по умолчанию лежат в gradle.properties (проект «из коробки»),
+ * переменные окружения и -P позволяют собрать клиент под другой проект.
+ */
+val supabaseUrl: String = config("SUPABASE_URL").ifEmpty { config("nova.supabaseUrl") }
+val supabaseAnonKey: String = config("SUPABASE_ANON_KEY").ifEmpty { config("nova.supabaseKey") }
+
 fun String.asBuildConfigString(): String =
     "\"" + replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 /** Текущая версия приложения (релиз может передать свою через NOVA_VERSION_NAME). */
-val APP_VERSION = "3.8.0"
+val APP_VERSION = "3.9.0"
 
 // Офлайн-модель для разговора: llama.cpp (MIT), фиксированная версия. Исходники скачиваются при сборке
 // и проверяются по sha256 — в репозиторий они не попадают.
@@ -80,8 +87,8 @@ android {
         // Откуда приложение проверяет обновления (в CI — текущий репозиторий).
         buildConfigField("String", "UPDATE_REPO", config("GITHUB_REPOSITORY").ifEmpty { "aibro-ctrl/Nova" }.asBuildConfigString())
 
-        buildConfigField("String", "SUPABASE_URL", config("SUPABASE_URL").asBuildConfigString())
-        buildConfigField("String", "SUPABASE_ANON_KEY", config("SUPABASE_ANON_KEY").asBuildConfigString())
+        buildConfigField("String", "SUPABASE_URL", supabaseUrl.asBuildConfigString())
+        buildConfigField("String", "SUPABASE_ANON_KEY", supabaseAnonKey.asBuildConfigString())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }

@@ -479,7 +479,12 @@ class ActionExecutor(
                 if (action.query.isNullOrBlank()) {
                     // Вещи и долги — не «о вас»: про них спрашивают отдельно («где паспорт», «кто мне должен»).
                     val items = memories.all().filter { it.category != ai.nova.core.personal.ThingsBook.CATEGORY && it.category != ai.nova.core.personal.DebtBook.CATEGORY }
-                        .take(10).map { it.content }
+                        // Старые версии писали факты служебным JSON — вслух такое читать нельзя.
+                        .map { ai.nova.core.shopping.ShoppingFact.readable(it.content) }
+                        .filter { it.isNotBlank() }
+                        // Один и тот же факт мог сохраниться несколько раз: читаем его один раз.
+                        .distinct()
+                        .take(10)
                     query(if (items.isEmpty()) "Пока ничего не помню о вас. Скажите, например: «запомни, что я люблю зелёный чай»." else "Вот что я помню:\n" + items.joinToString("\n") { "• $it" })
                 } else {
                     val hits = search.search(action.query, setOf(RecordType.MEMORY), limit = 3, minScore = 0.3)
@@ -549,7 +554,13 @@ class ActionExecutor(
                 if (added.isEmpty()) return error("Не поняла, что добавить в список.")
                 ctx.lastListAdded = added.map { it.id }; ctx.lastCreated = null
                 val where = if (listName == ai.nova.core.model.ShoppingItem.DEFAULT_LIST) "в покупки" else "в список ${RuFormat.quote(listName)}"
-                changed("Добавила $where: ${added.joinToString(", ") { it.text.lowercase() }}.")
+                // Один-два пункта называем (проверка, что услышала верно), длинный список — только числом:
+                // перечитывать вслух девять ингредиентов незачем, они и так в списке.
+                val tail = when {
+                    added.size <= 2 -> ": " + added.joinToString(", ") { it.text.lowercase() }
+                    else -> " — " + RuFormat.count(added.size, "пункт", "пункта", "пунктов")
+                }
+                changed("Добавила $where$tail.")
             }
 
             is AssistantAction.QueryList -> {
@@ -625,9 +636,13 @@ class ActionExecutor(
             is AssistantAction.DeleteRoutine -> {
                 val repo = routines ?: return error("Сценарии пока недоступны.")
                 val key = ai.nova.core.model.Routine.normalize(action.trigger)
-                val r = repo.all().firstOrNull { ai.nova.core.model.Routine.normalize(it.trigger) == key }
-                    ?: repo.all().firstOrNull { key in ai.nova.core.model.Routine.normalize(it.trigger) }
-                    ?: return error("Не нашла сценарий ${RuFormat.quote(action.trigger)}.")
+                val all = repo.all()
+                val partial = all.filter { key in ai.nova.core.model.Routine.normalize(it.trigger) }
+                val r = all.firstOrNull { ai.nova.core.model.Routine.normalize(it.trigger) == key }
+                    ?: partial.singleOrNull()
+                    // Под часть названия подходят несколько сценариев — не удаляем первый попавшийся.
+                    ?: if (partial.size > 1) return error("Таких сценариев несколько: ${partial.joinToString(", ") { RuFormat.quote(it.trigger) }}. Назовите точнее.")
+                    else return error("Не нашла сценарий ${RuFormat.quote(action.trigger)}.")
                 repo.delete(r.id)
                 val scheduled = ai.nova.core.model.Routine.SCHEDULE_PREFIX + r.trigger
                 reminders.all().filter { it.text.equals(scheduled, true) }.forEach { reminders.delete(it.id); scheduler.cancel(it.id) }

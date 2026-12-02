@@ -1,6 +1,8 @@
 package ai.nova.app
 
 import ai.nova.app.voice.NovaVoiceModels
+import ai.nova.app.voice.VoiceFamily
+import ai.nova.core.voice.Stress
 import ai.nova.core.voice.SpeechText
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -9,6 +11,7 @@ import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -27,7 +30,7 @@ class NovaVoiceAudioTest {
     @Test
     fun femaleVoiceDownloadsAndSpeaks() {
         val models = NovaVoiceModels(context)
-        val id = "vera"
+        val id = NovaVoiceModels.DEFAULT // официальный голос Piper: без акцента, с мягкими согласными
         if (!models.isReady(id)) {
             println("Скачиваю голос $id…")
             val started = System.currentTimeMillis()
@@ -42,6 +45,11 @@ class NovaVoiceAudioTest {
         try {
             val plain = speak(tts, "Она звонит мне про каталог")
             assertTrue("движок вернул пустой звук", plain.size > 5_000)
+            // Мягкий знак после т даёт другую фонему (tʲ): звук обязан отличаться. Для н/л словарь Piper мягкость
+            // в конце слова не различает — это известное ограничение фонемизатора, не проверяем.
+            val soft = speak(tts, "Это мать")
+            val hard = speak(tts, "Это мат")
+            assertTrue("мягкость не отражается в звуке", !soft.contentEquals(hard))
             // Тот же текст дважды — тот же звук: генерация детерминированная (шум отключён).
             assertArrayEquals(speak(tts, "Она звонит мне про каталог"), plain, 0f)
 
@@ -82,6 +90,30 @@ class NovaVoiceAudioTest {
         }
     }
 
+    @Test
+    fun novaVoiceSoundsFromItsOwnDictionary() {
+        val models = NovaVoiceModels(context)
+        val v = NovaVoiceModels.VOICES.firstOrNull { it.family == VoiceFamily.NOVA && models.isReady(it.id) }
+        org.junit.Assume.assumeTrue("голос нового поколения не скачан — проверять нечего", v != null)
+        // Словарь — часть пакета голоса: версия читается из его каталога, а не из общих настроек.
+        assertEquals("словарь не в пакете голоса", v!!.dict!!.version, models.dictVersion(v.id))
+        assertTrue("нет своего espeak-ng-data", File(models.dir(v.id), "espeak-ng-data/ru_dict").isFile)
+
+        val tts = engine(v.id)
+        try {
+            // Словарь этого голоса понимает знак ударения: «з+амок» и «зам+ок» звучат по-разному.
+            // Если бы голос читал чужой словарь без поддержки ударений, звук совпал бы.
+            val first = speak(tts, Stress.plusToMark("з+амок"))
+            val second = speak(tts, Stress.plusToMark("зам+ок"))
+            assertTrue("голос не сказал ни слова", first.size > 5_000)
+            assertFalse("словарь голоса не понимает ударения", first.contentEquals(second))
+            // И слова из словаря приходят с ударением: «катало́г», а не «ката́лог».
+            assertTrue("нет ударения в слове из словаря", Stress.apply("каталог").any { it == Stress.MARK })
+        } finally {
+            tts.release()
+        }
+    }
+
     private fun engine(id: String): OfflineTts {
         val models = NovaVoiceModels(context)
         val dir = models.dir(id)
@@ -89,7 +121,7 @@ class NovaVoiceAudioTest {
         val vits = OfflineTtsVitsModelConfig(
             model = File(dir, voice.modelFile).absolutePath,
             tokens = File(dir, "tokens.txt").absolutePath,
-            dataDir = File(dir, "espeak-ng-data").absolutePath,
+            dataDir = models.espeakData(id).absolutePath,
             // Шум выключен: без него одинаковый текст даёт одинаковый звук и тест может сравнивать.
             noiseScale = 0f,
             noiseScaleW = 0f,

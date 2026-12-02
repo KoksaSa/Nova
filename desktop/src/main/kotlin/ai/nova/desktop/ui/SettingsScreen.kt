@@ -36,11 +36,14 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -78,6 +81,8 @@ import ai.nova.desktop.DesktopSettings
 import ai.nova.desktop.UpdateChecker
 import ai.nova.desktop.llm.LocalLlm
 import ai.nova.desktop.llm.LocalModels
+import ai.nova.desktop.voice.AudioDevice
+import ai.nova.desktop.voice.AudioDevices
 import ai.nova.desktop.voice.NovaVoice
 import ai.nova.desktop.voice.SpeechOutput
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +95,7 @@ import java.time.LocalDate
 
 /** Разделы настроек — слева списком, как в «Параметрах» Windows 11. */
 enum class SettingsSection(val title: String, val subtitle: String, val icon: ImageVector) {
+    ACCOUNT("Аккаунт", "Связка с телефоном по QR-коду", Icons.Rounded.QrCode2),
     PROFILE("Профиль", "Имена, город, характер", Icons.Rounded.Person),
     VOICE("Голос и речь", "Русский голос Нова, микрофон", Icons.Rounded.RecordVoiceOver),
     AI("AI", "Облачный помощник для свободных вопросов", Icons.Rounded.AutoAwesome),
@@ -126,6 +132,7 @@ fun SettingsScreen(c: DesktopContainer, initial: SettingsSection = SettingsSecti
             ) {
                 item(key = "title-${section.name}") { PageHeader(section.title, section.subtitle) }
                 when (section) {
+                    SettingsSection.ACCOUNT -> item { AccountSection(c) }
                     SettingsSection.PROFILE -> item { ProfileSection(c, s) }
                     SettingsSection.VOICE -> item { VoiceSection(c, s) }
                     SettingsSection.AI -> {
@@ -209,6 +216,8 @@ private fun ProfileSection(c: DesktopContainer, s: DesktopSettings.Values) {
             SectionLabel("Характер")
             Segmented(Persona.entries.map { it.wire to it.title }, s.persona, { v -> c.settings.update { it.copy(persona = v) } })
             Hint(Persona.of(s.persona).hint.replaceFirstChar { it.uppercase() } + ".")
+            // Пример сразу показывает разницу: «деловая» и «шутливая» звучат по-разному на одном и том же деле.
+            Hint("Так это звучит: «" + Persona.of(s.persona).sample + "»")
         }
     }
 }
@@ -233,6 +242,23 @@ private fun VoiceSection(c: DesktopContainer, s: DesktopSettings.Values) {
             ToggleRow("Отвечать голосом", "${s.assistantName} произносит ответы на голосовые вопросы", s.voiceReplies) { v -> c.settings.update { it.copy(voiceReplies = v) } }
             ToggleRow("Диалоговый режим", "Если ${s.assistantName} спросила — сразу слушаю ответ, нажимать не нужно", s.dialogMode) { v -> c.settings.update { it.copy(dialogMode = v) } }
             Hint("Микрофон — кнопка в чате или Ctrl+Пробел с любой вкладки. Речь распознаётся прямо на компьютере, без интернета.")
+        }
+        Panel {
+            SectionLabel("Устройства")
+            var devices by remember { mutableStateOf<Pair<List<AudioDevice>, List<AudioDevice>>?>(null) }
+            var refresh by remember { mutableStateOf(0) }
+            LaunchedEffect(refresh) { devices = withContext(Dispatchers.IO) { AudioDevices.inputs() to AudioDevices.outputs() } }
+            val list = devices
+            if (list == null) {
+                Text("Ищу микрофоны и колонки…", style = MaterialTheme.typography.bodySmall)
+            } else {
+                Text("Микрофон", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(bottom = 6.dp))
+                Dropdown(list.first.map { it.id to it.label }, s.microphone, { v -> c.settings.update { it.copy(microphone = v) } })
+                Text("Вывод звука", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
+                Dropdown(list.second.map { it.id to it.label }, s.speaker, { v -> c.settings.update { it.copy(speaker = v) } })
+                GhostButton("Обновить список", { refresh++ }, icon = Icons.Rounded.Refresh, modifier = Modifier.padding(top = 12.dp))
+            }
+            Hint("С «Системой по умолчанию» Нова сама переходит на наушники или гарнитуру, когда их подключают.")
         }
         Panel {
             SectionLabel("Чей голос")
@@ -584,6 +610,7 @@ private fun AbilitiesSection(s: DesktopSettings.Values) {
 private fun AboutSection(c: DesktopContainer, s: DesktopSettings.Values) {
     val scope = rememberCoroutineScope()
     val update by c.updates.state.collectAsState()
+    var whatsNew by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Panel {
             SectionLabel("Обновления")
@@ -603,7 +630,15 @@ private fun AboutSection(c: DesktopContainer, s: DesktopSettings.Values) {
                     AccentButton("Скачать ${u.version}", { openUrl(u.url) }, icon = Icons.Rounded.Download)
                 }
                 GhostButton("Проверить обновления", { scope.launch { c.updates.check() } }, icon = Icons.Rounded.SystemUpdate, enabled = update !is UpdateChecker.State.Checking)
+                GhostButton(
+                    "Что нового",
+                    { whatsNew = true },
+                    icon = Icons.Rounded.NewReleases,
+                )
             }
+        }
+        if (whatsNew) {
+            WhatsNewDialog(Changelog.releases, c.updates.current) { whatsNew = false }
         }
         Panel {
             SectionLabel("Данные")
