@@ -60,6 +60,14 @@ class LocalCommandParserTest {
         val c = assertIs<AssistantAction.CreateReminder>(action("каждый понедельник в 9 утра напоминай проверить почту"))
         assertNotNull(c.recurrence)
         assertEquals("Проверить почту", c.text)
+        // «десятого числа» — это дата, а не «завтра»; время по умолчанию 9 утра.
+        val d = assertIs<AssistantAction.CreateReminder>(action("напомни мне десятого числа сходить покушать"))
+        assertEquals("Сходить покушать", d.text)
+        assertEquals(Instant.parse("2026-10-10T06:00:00Z"), d.triggerAt)
+        // «14 го числа» — дата, «10 30» — время, служебные слова не остаются в тексте.
+        val e = assertIs<AssistantAction.CreateReminder>(action("напомни мне 14 го числа в 10 30 сходить к зубному"))
+        assertEquals("Сходить к зубному", e.text)
+        assertEquals(Instant.parse("2026-10-14T07:30:00Z"), e.triggerAt)
     }
 
     @Test fun reminderWithoutTimeAsksWhen() {

@@ -315,11 +315,18 @@ class RuDateTimeParser {
                 return Match(k - i + 1, spec.copy(date = date))
             }
             val day = tok.intValue
-            // «до 10 числа», «к 5-му числу», «15-го» — день текущего (или следующего) месяца
+            // «до 10 числа», «к 5-му числу», «15-го» — день текущего (или следующего) месяца.
+            // «14 го числа» — вместе с «го» съедаем и «числа», иначе оно остаётся в тексте напоминания.
             if (day != null && day in 1..31 && (at(k + 1) == "числа" || at(k + 1) == "число" || at(k + 1) == "го" || at(k + 1) == "числу")) {
-                var date = runCatching { today.withDayOfMonth(minOf(day, today.lengthOfMonth())) }.getOrNull() ?: return@run
-                if (date.isBefore(today)) date = today.plusMonths(1).let { it.withDayOfMonth(minOf(day, it.lengthOfMonth())) }
-                return Match(k - i + 2, spec.copy(date = date))
+                var count = k - i + 2
+                if (at(k + 1) == "го" && (at(k + 2) == "числа" || at(k + 2) == "число")) count++
+                return Match(count, spec.copy(date = dayOfMonth(today, day)))
+            }
+            // «десятого числа», «двадцать первого» — порядковые числительные словами.
+            ordinalDayAt(t, k)?.let { (ordinal, tokens) ->
+                var count = k - i + tokens
+                if (at(k + tokens) == "числа" || at(k + tokens) == "число") count++
+                return Match(count, spec.copy(date = dayOfMonth(today, ordinal)))
             }
             val month = MONTHS[at(k + 1)]
             if (day != null && day in 1..31 && month != null) {
@@ -438,6 +445,30 @@ class RuDateTimeParser {
         return null
     }
 
+    /** День месяца с переносом на следующий месяц, если он уже прошёл (31-е в коротком месяце — на последний день). */
+    private fun dayOfMonth(today: LocalDate, day: Int): LocalDate {
+        var date = today.withDayOfMonth(minOf(day, today.lengthOfMonth()))
+        if (date.isBefore(today)) date = today.plusMonths(1).let { it.withDayOfMonth(minOf(day, it.lengthOfMonth())) }
+        return date
+    }
+
+    /** «десятого» → 10, «двадцать первого» → 21; null — это не порядковое числительное. */
+    private fun ordinalDayAt(t: List<Tok>, i: Int): Pair<Int, Int>? {
+        // «пятьдесят шестого» — это размер 56, а не 6-е число: порядковое после числа не дата.
+        val prev = t.getOrNull(i - 1)
+        if (prev?.number != null || prev?.norm in setOf("двадцать", "тридцать")) return null
+        val w = t.getOrNull(i)?.norm ?: return null
+        ORDINAL_DAYS[w]?.let { return it to 1 }
+        val tens = when (w) {
+            "двадцать" -> 20
+            "тридцать" -> 30
+            else -> return null
+        }
+        val unit = ORDINAL_DAYS[t.getOrNull(i + 1)?.norm] ?: return null
+        if (unit !in 1..9) return null
+        return (tens + unit) to 2
+    }
+
     private fun nextWeekday(today: LocalDate, day: DayOfWeek, forceNextWeek: Boolean): LocalDate {
         val date = today.with(TemporalAdjusters.next(day))
         if (!forceNextWeek) return date
@@ -529,6 +560,18 @@ class RuDateTimeParser {
         private val MONTHS: Map<String?, Int> = mapOf(
             "января" to 1, "февраля" to 2, "марта" to 3, "апреля" to 4, "мая" to 5, "июня" to 6,
             "июля" to 7, "августа" to 8, "сентября" to 9, "октября" to 10, "ноября" to 11, "декабря" to 12,
+        )
+
+        /** Порядковые числительные в родительном падеже: «десятого числа», «двадцать первого». */
+        private val ORDINAL_DAYS: Map<String, Int> = mapOf(
+            "первого" to 1, "второго" to 2, "третьего" to 3,
+            "четвертого" to 4, "четвёртого" to 4,
+            "пятого" to 5, "шестого" to 6, "седьмого" to 7,
+            "восьмого" to 8, "девятого" to 9, "десятого" to 10,
+            "одиннадцатого" to 11, "двенадцатого" to 12, "тринадцатого" to 13,
+            "четырнадцатого" to 14, "пятнадцатого" to 15, "шестнадцатого" to 16,
+            "семнадцатого" to 17, "восемнадцатого" to 18, "девятнадцатого" to 19,
+            "двадцатого" to 20, "тридцатого" to 30,
         )
     }
 }

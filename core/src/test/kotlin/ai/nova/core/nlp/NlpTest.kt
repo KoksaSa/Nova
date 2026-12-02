@@ -87,6 +87,25 @@ class RuDateTimeParserTest {
         assertEquals(LocalDate.of(2026, 12, 31), parser.parse("31.12", today).spec.date)
     }
 
+    @Test fun dayNumberWithGoChislaAndSpacedTime() {
+        val day = LocalDate.of(2026, 12, 2)
+        val r = parser.parse("напомни мне 14 го числа в 10 30 сходить к зубному", day)
+        assertEquals(LocalDate.of(2026, 12, 14), r.spec.date)
+        assertEquals(LocalTime.of(10, 30), r.spec.time)
+        assertFalse(r.remainder.contains("числа"), "служебное «числа» не должно остаться в тексте")
+    }
+
+    @Test fun ordinalDayWords() {
+        val day = LocalDate.of(2026, 12, 2)
+        val r = parser.parse("напомни мне десятого числа сходить покушать", day)
+        assertEquals(LocalDate.of(2026, 12, 10), r.spec.date)
+        assertFalse(r.remainder.contains("десятого"))
+        assertFalse(r.remainder.contains("числа"))
+
+        val compound = parser.parse("напомни двадцать первого числа позвонить", day)
+        assertEquals(LocalDate.of(2026, 12, 21), compound.spec.date)
+    }
+
     @Test fun weeklyRecurrence() {
         val r = parser.parse("каждый понедельник в 9 утра напоминай проверить почту", today)
         val rec = assertNotNull(r.spec.recurrence)
