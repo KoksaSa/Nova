@@ -6,6 +6,11 @@ on:
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      preview:
+        description: "Собрать «Нова превью» (отдельный пакет ai.nova.app.preview) для проверки на телефоне"
+        type: boolean
+        default: false
 
 concurrency:
   group: android-ci-${{ github.ref }}
@@ -126,21 +131,29 @@ jobs:
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL || secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: ./gradlew --no-daemon :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+          PREVIEW: ${{ inputs.preview && '-Pnova.preview=true' || '' }}
+        # Превью-сборка ставится рядом с релизом (другой пакет), поэтому релизный APK тогда не нужен.
+        run: |
+          if [ -n "$PREVIEW" ]; then
+            ./gradlew --no-daemon :app:lintDebug :app:testDebugUnitTest :app:assembleDebug $PREVIEW
+          else
+            ./gradlew --no-daemon :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+          fi
 
       - name: Rename APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/*.apk "dist/nova-debug-${GITHUB_SHA::7}.apk"
+          name="${{ inputs.preview && 'nova-preview' || 'nova-debug' }}-${GITHUB_SHA::7}.apk"
+          cp app/build/outputs/apk/debug/*.apk "dist/$name"
           ls -la dist
-          echo "### APK собран: nova-debug-${GITHUB_SHA::7}.apk ($(du -h dist/*.apk | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
+          echo "### APK собран: $name ($(du -h dist/*.apk | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
         id: upload
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: nova-debug-apk
+          name: ${{ inputs.preview && 'nova-preview-apk' || 'nova-debug-apk' }}
           path: dist/*.apk
           retention-days: 14
           compression-level: 0
