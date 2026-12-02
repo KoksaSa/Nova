@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
@@ -607,6 +608,7 @@ private fun AbilitiesSection(s: DesktopSettings.Values) {
 private fun AboutSection(c: DesktopContainer, s: DesktopSettings.Values) {
     val scope = rememberCoroutineScope()
     val update by c.updates.state.collectAsState()
+    var whatsNew by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Panel {
             SectionLabel("Обновления")
@@ -626,7 +628,15 @@ private fun AboutSection(c: DesktopContainer, s: DesktopSettings.Values) {
                     AccentButton("Скачать ${u.version}", { openUrl(u.url) }, icon = Icons.Rounded.Download)
                 }
                 GhostButton("Проверить обновления", { scope.launch { c.updates.check() } }, icon = Icons.Rounded.SystemUpdate, enabled = update !is UpdateChecker.State.Checking)
+                GhostButton(
+                    "Что нового",
+                    { whatsNew = true },
+                    icon = Icons.Rounded.NewReleases,
+                )
             }
+        }
+        if (whatsNew) {
+            WhatsNewDialog(Changelog.releases, c.updates.current) { whatsNew = false }
         }
         Panel {
             SectionLabel("Данные")

@@ -66,6 +66,8 @@ class DesktopSettings(private val file: File) {
         val trayHintShown: Boolean = false,
         /** Автозапуск с Windows уже включали при первом запуске (дальше решает пользователь). */
         val autostartOffered: Boolean = false,
+        /** Для какой версии «Что нового» уже показывали; пусто — ещё ни для какой. */
+        val seenVersion: String = "",
         // --- Общий профиль аккаунта (имя ассистента, основной AI): синхронизируется с телефоном.
         /** Когда профиль менялся в последний раз, epoch millis; 0 — ещё не менялся. */
         val profileUpdatedAt: Long = 0,
@@ -145,6 +147,7 @@ class DesktopSettings(private val file: File) {
             p["windowMaximized"] = v.windowMaximized.toString()
             p["trayHintShown"] = v.trayHintShown.toString()
             p["autostartOffered"] = v.autostartOffered.toString()
+            p["seenVersion"] = v.seenVersion
             p["profileUpdatedAt"] = v.profileUpdatedAt.toString()
             p["profileDirty"] = v.profileDirty.toString()
             file.parentFile?.mkdirs()
@@ -191,6 +194,7 @@ class DesktopSettings(private val file: File) {
             windowMaximized = p.getProperty("windowMaximized")?.toBooleanStrictOrNull() ?: false,
             trayHintShown = p.getProperty("trayHintShown")?.toBooleanStrictOrNull() ?: false,
             autostartOffered = p.getProperty("autostartOffered")?.toBooleanStrictOrNull() ?: false,
+            seenVersion = p.getProperty("seenVersion").orEmpty(),
             profileUpdatedAt = p.getProperty("profileUpdatedAt")?.toLongOrNull() ?: 0L,
             profileDirty = p.getProperty("profileDirty")?.toBooleanStrictOrNull() ?: false,
         )

@@ -32,6 +32,7 @@ import ai.nova.desktop.ui.ReminderPopups
 import ai.nova.desktop.ui.NovaTheme
 import ai.nova.desktop.ui.MainWindow
 import ai.nova.desktop.ui.Section
+import ai.nova.desktop.ui.WhatsNewAutoShow
 import ai.nova.desktop.voice.VoiceController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -187,7 +188,11 @@ fun main(args: Array<String>) {
             LaunchedEffect(Unit) { showRequests.drop(1).collect { window.toFront(); window.requestFocus() } }
             val systemDark = isSystemInDarkTheme()
             LaunchedEffect(systemDark) { systemDarkNow = systemDark }
-            NovaTheme(settings.darkTheme ?: systemDark, Accent.of(settings.accent)) { MainWindow(c, systemDark, section) { section = it } }
+            NovaTheme(settings.darkTheme ?: systemDark, Accent.of(settings.accent)) {
+                MainWindow(c, systemDark, section) { section = it }
+                // «Что нового» после обновления — один раз, поверх любого раздела.
+                WhatsNewAutoShow(c)
+            }
         }
         ReminderPopups(c, dark = settings.darkTheme ?: systemDarkNow, accent = Accent.of(settings.accent)) {
             visible = true; windowState.isMinimized = false; section = Section.PLANS
