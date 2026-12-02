@@ -35,6 +35,26 @@ alter table public.device_links enable row level security;
 drop policy if exists device_links_deny on public.device_links;
 revoke all on public.device_links from anon, authenticated;
 
+-- Более поздние миграции меняют набор колонок и параметров этих функций, а скрипт прогоняет
+-- файлы повторно (проверка идемпотентности). Поэтому удаляем прежние версии, а не заменяем:
+-- у device_link_claim возвращаемый набор колонок со временем меняется, и replace упадёт.
+do $$
+begin
+  if exists (
+    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public' and p.proname = 'device_link_claim'
+  ) then
+    execute 'drop function public.device_link_claim(text, text)';
+  end if;
+  if exists (
+    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public' and p.proname = 'device_link_confirm'
+  ) then
+    execute 'drop function public.device_link_confirm(text, text)';
+  end if;
+end;
+$$;
+
 -- 1) Компьютер создаёт заявку. Возвращает момент истечения.
 create or replace function public.device_link_create(
   p_code text,

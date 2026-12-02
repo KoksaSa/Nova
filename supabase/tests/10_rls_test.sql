@@ -186,7 +186,8 @@ select set_config('request.jwt.claims', '{"sub":"aaaaaaaa-0000-0000-0000-0000000
 do $$
 begin
   assert public.device_link_confirm('ZZZZ9999', repeat('t', 32)) = false, 'подтверждён несуществующий код';
-  assert public.device_link_confirm('ABCD2345', repeat('t', 32)) = true, 'код не подтвердился';
+  -- Вместе с подтверждением телефон передаёт ключ шифрования, завёрнутый в секрет из QR.
+  assert public.device_link_confirm('ABCD2345', repeat('t', 32), 'wrapped-key-blob') = true, 'код не подтвердился';
   -- Второй раз тот же код подтвердить нельзя: заявка уже заполнена.
   assert public.device_link_confirm('ABCD2345', repeat('u', 32)) = false, 'код подтверждён дважды';
 end $$;
@@ -195,12 +196,13 @@ end $$;
 set local role anon;
 select set_config('request.jwt.claims', '{"role":"anon"}', true) \g /dev/null
 do $$
-declare v_token text; v_email text; v_again integer;
+declare v_token text; v_email text; v_blob text; v_again integer;
 begin
   assert (select count(*) from public.device_link_claim('ABCD2345', repeat('b', 64))) = 0, 'выдан вход по чужому секрету';
-  select token_hash, email into v_token, v_email from public.device_link_claim('ABCD2345', repeat('a', 64));
+  select token_hash, email, key_blob into v_token, v_email, v_blob from public.device_link_claim('ABCD2345', repeat('a', 64));
   assert v_token = repeat('t', 32), 'компьютер не получил одноразовый вход';
   assert v_email = 'alice@example.com', 'в заявке не тот аккаунт';
+  assert v_blob = 'wrapped-key-blob', 'компьютер не получил ключ шифрования';
   select count(*) into v_again from public.device_link_claim('ABCD2345', repeat('a', 64));
   assert v_again = 0, 'вход можно забрать повторно';
 end $$;
