@@ -37,9 +37,11 @@ $msiVersion = ($Version -split '-')[0]
 $outMsi = Join-Path (Resolve-Path $OutDir).Path "Nova-$msiVersion.msi"
 
 # --temp keeps jpackage from deleting its WiX sources and object files: we need them to link the MSI ourselves.
+# jpackage insists on a missing or empty directory there, so the stock MSI goes to a separate scratch folder.
 $work = Join-Path (Resolve-Path "desktop/build").Path "jpackage-msi"
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
-$scratch = Join-Path $work "stock"
+$scratch = Join-Path (Resolve-Path "desktop/build").Path "msi-stock"
+if (Test-Path $scratch) { Remove-Item -Recurse -Force $scratch }
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
 
 Write-Host "Building Nova $msiVersion installer (Russian wizard, $Culture)"
@@ -102,5 +104,6 @@ if ($lightExit -ne 0) { throw "light.exe exited with code $lightExit" }
 if (-not (Test-Path $outMsi)) { throw "light.exe produced no MSI at $outMsi" }
 
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
 
 Write-Host "Installer ready: $outMsi"
