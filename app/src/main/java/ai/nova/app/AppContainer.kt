@@ -90,6 +90,18 @@ class AppContainer(private val context: Context) {
         time = time,
     )
 
+    /**
+     * Подтвердить код компьютера, показанный на экране Windows: телефон уже вошёл в аккаунт
+     * и выдаёт компьютеру одноразовый вход. Свои токены телефон никуда не передаёт.
+     */
+    suspend fun linkComputer(code: String) {
+        val token = auth.accessToken() ?: throw ai.nova.core.auth.AuthException.SessionExpired()
+        val client = supabaseConfig().takeIf { it.isConfigured }
+            ?.let { ai.nova.core.auth.DeviceLinkClient(http, it) }
+            ?: throw ai.nova.core.auth.AuthException.NotConfigured()
+        client.confirm(code, token)
+    }
+
     /** Резервная копия в зашифрованный файл и восстановление из него. */
     val backup: ai.nova.core.backup.BackupService by lazy {
         ai.nova.core.backup.BackupService(store, ai.nova.app.backup.AppBackupExtras(geo, settings), BuildConfig.VERSION_NAME)

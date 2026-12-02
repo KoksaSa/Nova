@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -93,6 +94,7 @@ import java.time.LocalDate
 
 /** Разделы настроек — слева списком, как в «Параметрах» Windows 11. */
 enum class SettingsSection(val title: String, val subtitle: String, val icon: ImageVector) {
+    ACCOUNT("Аккаунт", "Связка с телефоном по QR-коду", Icons.Rounded.QrCode2),
     PROFILE("Профиль", "Имена, город, характер", Icons.Rounded.Person),
     VOICE("Голос и речь", "Русский голос Нова, микрофон", Icons.Rounded.RecordVoiceOver),
     AI("AI", "Облачный помощник для свободных вопросов", Icons.Rounded.AutoAwesome),
@@ -129,6 +131,7 @@ fun SettingsScreen(c: DesktopContainer, initial: SettingsSection = SettingsSecti
             ) {
                 item(key = "title-${section.name}") { PageHeader(section.title, section.subtitle) }
                 when (section) {
+                    SettingsSection.ACCOUNT -> item { AccountSection(c) }
                     SettingsSection.PROFILE -> item { ProfileSection(c, s) }
                     SettingsSection.VOICE -> item { VoiceSection(c, s) }
                     SettingsSection.AI -> {

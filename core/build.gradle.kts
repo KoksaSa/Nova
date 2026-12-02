@@ -34,6 +34,8 @@ dependencies {
     api(libs.kotlinx.serialization.json)
     api(libs.ktor.client.core)
     api(libs.sqldelight.coroutines)
+    // QR-коды одинаково на телефоне и на компьютере: кодирование связки и разбор кадра камеры.
+    api(libs.zxing.core)
 
     testImplementation(libs.kotlin.test)
     testImplementation(libs.junit)
