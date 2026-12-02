@@ -134,6 +134,8 @@ docs/    SIGNING.md, agent-core.md, ai-proxy.md
 
 # Отладочная сборка «Нова превью» — ставится рядом с обычной и не трогает её данные
 ./gradlew :app:assembleDebug -Pnova.preview=true   # ai.nova.app.preview
+# Ту же сборку можно получить из CI: Actions → Android CI → Run workflow → «Собрать «Нова превью»»
+# (artifact nova-preview-apk)
 
 # Android, релиз (подпись — см. docs/SIGNING.md; без ключа подписывается debug-ключом)
 NOVA_VERSION_NAME=X.XX.X ./gradlew :app:assembleRelease
