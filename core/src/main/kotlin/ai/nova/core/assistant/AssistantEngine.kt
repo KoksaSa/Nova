@@ -1304,6 +1304,7 @@ class AssistantEngine(
             dialog.repeating = true
             return AssistantReply(r.text, sensitive = r.sensitive, speakLanguage = r.speakLanguage, provider = r.provider)
         }
+        REPEAT_TOPIC.find(n)?.let { m -> repeatAbout(m.groupValues[1].trim().trimEnd('.', '!', ',', '?'), cfg)?.let { return it } }
         skills?.let { sk ->
             skillReply(sk.more(text, cfg, skillAi), cfg)?.let { return it }
             skillReply(sk.followUp(text, cfg, skillAi), cfg)?.let { return it }
@@ -1316,6 +1317,39 @@ class AssistantEngine(
             if (!cfg.useAI) localAnswer("Продолжай.", cfg)?.let { return it }
         }
         return null
+    }
+
+    /**
+     * «Повтори про игры» — перечитываем ответ, который был на эту тему, а не пересказываем диалог.
+     *
+     * Ищем последнюю просьбу человека, похожую на названную тему, и берём ответ Новы на неё.
+     * Так «повтори про игры» звучит так же, как в первый раз, а не «вы спросили — я ответила».
+     */
+    private suspend fun repeatAbout(topic: String, cfg: AssistantSettings): AssistantReply? {
+        if (topic.isEmpty()) return null
+        val all = runCatching { conversations.recent(400) }.getOrDefault(emptyList()).sortedBy { it.createdAt }
+        if (all.isEmpty()) return null
+        if (cfg.locked && !(cfg.lockPolicy?.allowsSkill(SkillAccess.PRIVATE) ?: false)) {
+            return AssistantReply("Разблокируйте телефон — разговоры личные.")
+        }
+        val want = ai.nova.core.nlp.TextAnalysis.stems(topic)
+        if (want.isEmpty()) return null
+        // «Повтори про игры» после сводки «играли и слушали сказки»: слово в сводке и просьба
+        // в разговоре могут не совпадать дословно, поэтому знаем и крупные темы разговора.
+        val known = ai.nova.core.review.ChatSearch.Topic.of(topic)
+        val at = all.indices.lastOrNull { i ->
+            val m = all[i]
+            m.role == MessageRole.USER && run {
+                val have = ai.nova.core.nlp.TextAnalysis.stems(m.content)
+                want.any { w -> have.any { ai.nova.core.nlp.TextAnalysis.stemSimilarity(w, it) >= 0.75 } } ||
+                    known?.matches(ai.nova.core.nlp.RuTokenizer.normalize(m.content)) == true
+            }
+        } ?: return AssistantReply("Про ${ai.nova.core.assistant.RuFormat.quote(topic)} мы не говорили — нечего повторять.")
+        val answer = all.drop(at + 1).firstOrNull {
+            it.role == MessageRole.ASSISTANT && it.conversationId == all[at].conversationId && it.content.isNotBlank()
+        }?.content ?: return AssistantReply("Вы спрашивали про ${ai.nova.core.assistant.RuFormat.quote(topic)}, но я не ответила. Спросите ещё раз.")
+        if (answer.startsWith("(личные данные")) return AssistantReply("Это было личное — вслух не повторяю.")
+        return AssistantReply(answer.trim(), sensitive = true)
     }
 
     /** Фраза — команда (расход, задача, телефон, список)? Тогда она прерывает игру или ожидание навыка. */
@@ -1980,7 +2014,27 @@ class AssistantEngine(
             """^(?:а\s+|и\s+|ну\s+)?(?:что|кто|как|какой|какая|какое|какие|каким|какую|чем|где|когда|почему|зачем|сколько|откуда|куда|чей|чь[яёи]|правда\s+ли|можно\s+ли|стоит\s+ли|есть\s+ли|бывает\s+ли|расскажи|расскажите|объясни|объясните|подскажи|подскажите|поясни|сам(?:ый|ая|ое|ые)|правила|инструкция|история|определение|биография|о\s*ч[её]м)(?:\s|$)""",
         )
         private val DIALOG_TTL: java.time.Duration = java.time.Duration.ofMinutes(10)
-        private val REPEAT = Regex("""^(?:повтори|повтори пожалуйста|повтори еще раз|повтори ещё раз|повтори последнее|повтори ответ|что ты сказала|что ты сказал|что ты говоришь|что ты там сказала|еще раз|ещё раз|скажи еще раз|скажи ещё раз|не расслышал|не расслышала|я не расслышал|я не расслышала|не поняла повтори|не понял повтори|что-что|что что|чего|а)$""")
+        /** «Повтори», «повтори, я не услышал», «скажи ещё раз» — с вежливостью и пояснением, почему просят. */
+        private val REPEAT = Regex(
+            """^(?:нова[,\s]+)?(?:пожалуйста[,\s]+)?(?:(?:а|ну|и)[,\s]+)?""" +
+                """(?:(?:повтори(?:те)?|повторяй)(?:[,\s]+(?:ещё|еще|раз|разок|пожалуйста|это|последнее|ответ|мне))*""" +
+                """|(?:скажи(?:те)?\s+)?(?:ещё|еще)\s+раз(?:ок)?""" +
+                """|что\s+ты\s+(?:сказала|сказал|говоришь|говорила|говорил)(?:[,\s]+(?:ещё|еще|раз))?""" +
+                """|не\s+(?:расслышал|расслышала|услышал|услышала)|я\s+не\s+(?:расслышал|расслышала|услышал|услышала|понял|поняла|успел|успела)""" +
+                """|не\s+(?:понял|поняла)[,\s]*повтори(?:те)?|что-что|что\s+что|чего|а)""" +
+                """(?:[,\s]+(?:пожалуйста|ещё|еще|раз|разок|это|последнее|ответ|всё|все|я\s+не\s+(?:услышал|услышала|расслышал|расслышала|понял|поняла|успел|успела)))*[.!?]*$""",
+        )
+
+        /**
+         * «Повтори про игры», «расскажи ещё раз про сказки» — повторить не последний ответ,
+         * а то, что говорили по этой теме. Без слова «повтори» фраза остаётся обычным разговором.
+         */
+        private val REPEAT_TOPIC = Regex(
+            """^(?:нова[,\s]+)?(?:пожалуйста[,\s]+)?(?:(?:а|ну|и)[,\s]+)?""" +
+                """(?:(?:повтори(?:те)?)(?:[,\s]+(?:ещё|еще|мне|пожалуйста|это|всё|все|раз|разок))*""" +
+                """|(?:расскажи|скажи)(?:те)?\s+(?:ещё|еще)\s+раз)""" +
+                """[,\s]+(?:про|о|об|насчёт|насчет)\s+(.+)$""",
+        )
         private val MORE = Regex("""^(?:а\s+)?(?:давай\s+)?(?:ещ[её]|еще)(?:\s+(?:одну|один|одно|разок|пожалуйста|давай|анекдот|шутку|факт|комплимент|цитату|тост|скороговорку|загадку))?$""")
         private val MOREABLE = Regex("""анекдот|шутк|пошути|смешное|факт|комплимент|цитат|тост|скороговорк|стих|монетк|кубик|случайное число|совет дня|мотивац""")
         private val UNDO = Regex("""^(?:отмени|удали|убери)\s+(?:последнее|это|то что (?:я )?(?:только что )?(?:сказала|сказал|добавила|добавил))$|^(?:отмени|отмена последнего)$""")
