@@ -297,6 +297,10 @@ class LocalCommandParser(private val dates: RuDateTimeParser = RuDateTimeParser(
     // Фразы целиком: разговор, справка, время, калькулятор, мозговой штурм
     // =====================================================================
 
+    /** До какого момента короткое «про <категорию>» считаем разговором о возможностях. */
+    @Volatile
+    private var capabilityTopicUntil: Instant = Instant.EPOCH
+
     private fun wholePhrase(text: String, now: Instant, zone: ZoneId): AssistantPlan? {
         val n = RuTokenizer.normalize(text).trimEnd('?', '!', '.')
         val z = now.atZone(zone)
@@ -332,10 +336,18 @@ class LocalCommandParser(private val dates: RuDateTimeParser = RuDateTimeParser(
         ) {
             return AssistantPlan("Меня создал Саня из Новосибирска — вместе с приложением «{name}».", emptyList())
         }
-        if (Capabilities.isMenuRequest(n)) return AssistantPlan(Capabilities.menu, emptyList())
-        // «О твоих возможностях с поиском», «а про деньги» — короткий ответ по категории,
-        // а не весь список команд. Категорию можно менять в любой момент: ответ не запоминается.
-        Capabilities.answer(text)?.let { return AssistantPlan(it, emptyList()) }
+        // «Что ты умеешь», «о твоих возможностях с поиском», «а про деньги» — короткий ответ
+        // по категории, а не весь список команд. Категорию можно менять в любой момент:
+        // ответ не запоминается, но пару минут после меню понимаем короткие «про <категорию>»,
+        // иначе «про погоду» звучало бы как рассказ о возможностях вместо прогноза.
+        if (Capabilities.isMenuRequest(n)) {
+            capabilityTopicUntil = now.plusSeconds(TOPIC_WINDOW_SECONDS)
+            return AssistantPlan(Capabilities.menu, emptyList())
+        }
+        Capabilities.answer(text, allowBare = now.isBefore(capabilityTopicUntil))?.let {
+            capabilityTopicUntil = now.plusSeconds(TOPIC_WINDOW_SECONDS)
+            return AssistantPlan(it, emptyList())
+        }
         // Бытовые вопросы без интернета: время в другом городе, сколько дней до даты, монетка, перевод единиц.
         DevicePhrases.answer(n, z.toLocalDate())?.let { return AssistantPlan(it, emptyList()) }
         empathy(n)?.let { return AssistantPlan(it, emptyList()) }
@@ -1283,6 +1295,9 @@ class LocalCommandParser(private val dates: RuDateTimeParser = RuDateTimeParser(
     }
 
     companion object {
+        /** Сколько держится «разговор о возможностях»: короткое «про деньги» после меню. */
+        private const val TOPIC_WINDOW_SECONDS = 120L
+
         /** Пример времени для подсказки: днём — сегодняшний час через 2 часа, поздно вечером — завтра утром. */
         fun exampleTime(now: Instant, zone: ZoneId): String {
             val z = now.atZone(zone)

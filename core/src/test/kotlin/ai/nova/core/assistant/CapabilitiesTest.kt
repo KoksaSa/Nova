@@ -16,6 +16,12 @@ class CapabilitiesTest {
     private val p = LocalCommandParser()
     private fun plan(text: String) = p.parse(text, NOW, ZONE)
 
+    /** Ответ на вопрос «О чём рассказать подробнее?»: меню было только что. */
+    private fun afterMenu(text: String): String? {
+        p.parse("что ты умеешь", NOW, ZONE)
+        return p.parse(text, NOW.plusSeconds(10), ZONE)?.reply
+    }
+
     @Test fun menuListsCategoriesAndAsksWhatToTell() {
         val reply = plan("что ты умеешь")!!.reply
         assertTrue(reply.contains("без интернета"), reply)
@@ -52,16 +58,18 @@ class CapabilitiesTest {
             "нет, лучше про деньги" to "Деньги",
         )
         assertTrue(plan("а какие ещё возможности")!!.reply.contains("О чём рассказать подробнее"))
+        // Без меню короткое «про погоду» — это прогноз, его не перехватываем.
+        assertNull(p.parse("про погоду", NOW.plusSeconds(600), ZONE)?.reply?.takeIf { it.startsWith("Погода") })
         follow.forEach { (ask, expected) ->
-            val reply = plan(ask)?.reply
+            val reply = afterMenu(ask)
             assertTrue(reply != null && reply.startsWith(expected), "$ask → $reply")
         }
     }
 
     @Test fun userCanChangeMindBetweenCategories() {
-        val first = plan("а про маршруты")!!.reply
+        val first = afterMenu("а про маршруты")!!
         assertTrue(first.startsWith("Маршруты"), first)
-        val second = plan("а про погоду?")!!.reply
+        val second = p.parse("а про погоду?", NOW.plusSeconds(20), ZONE)!!.reply
         assertTrue(second.startsWith("Погода"), second)
         assertTrue(second.contains("О чём") || second.contains("другую категорию"), second)
     }
