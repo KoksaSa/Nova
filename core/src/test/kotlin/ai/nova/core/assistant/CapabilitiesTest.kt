@@ -24,11 +24,11 @@ class CapabilitiesTest {
 
     @Test fun menuListsCategoriesAndAsksWhatToTell() {
         val reply = plan("что ты умеешь")!!.reply
-        assertTrue(reply.contains("без интернета"), reply)
-        assertTrue(reply.contains("записи"), reply)
-        assertTrue(reply.contains("деньги"), reply)
-        assertTrue(reply.contains("поиск"), reply)
+        listOf("без интернета", "записи", "напоминания", "будильники", "деньги", "поиск", "телефон", "маршруты", "погода", "здоровье", "сказки")
+            .forEach { assertTrue(reply.lowercase().contains(it), "$it: $reply") }
         assertTrue(reply.endsWith("О чём рассказать подробнее?"), reply)
+        // Категории — отдельными строками: на слух это паузы, глазами — список, а не абзац.
+        assertTrue(reply.lines().size >= 9, reply)
         // Никакой стены примеров команд: меню — одна-две фразы.
         assertTrue(reply.length < 400, "меню слишком длинное: ${reply.length}")
         assertFalse(reply.contains("Примеры команд"), reply)
@@ -39,6 +39,10 @@ class CapabilitiesTest {
         assertTrue(search.startsWith("Поиск."), search)
         listOf("песни", "видео", "интернет", "рецепт", "товар", "записях").forEach { assertTrue(search.contains(it), "$it: $search") }
         assertTrue(search.contains("Настройки") || search.contains("настройках"), search)
+        // Приложения названы: «ищу в чём-то» — не ответ, человек хочет слышать, где именно ищу.
+        listOf("Яндекс Музыке", "YouTube", "Rutube").forEach { assertTrue(search.contains(it), "$it: $search") }
+        // Подробный ответ тоже не превращается в стену: две-три фразы, а не весь список команд.
+        assertTrue(search.length < 400, "ответ по категории слишком длинный: ${search.length}")
         // Одна тема — не весь список возможностей.
         assertFalse(search.contains("будильник"), search)
         assertFalse(search.contains("Погода"), search)
