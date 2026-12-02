@@ -171,16 +171,21 @@ internal fun VoiceSpeechPage(c: AppContainer, onBack: () -> Unit) {
             }
         }
         // Характер — не тембр, но человек ищет его там же, где голос: рядом с «как Нова говорит».
+        // Пример произносится сразу при выборе: разницу между характерами слышно, а не только читается.
         item(key = "persona") {
             SectionLabel("Характер Нова")
             Group {
                 ai.nova.core.assistant.Persona.entries.forEachIndexed { i, p ->
                     if (i > 0) GroupDivider(inset = 52.dp)
-                    RadioRow(p.title, p.personality.about(), s.persona == p.wire) {
-                        scope.launch { c.settings.setPersona(p.wire) }
+                    RadioRow(p.title, "${p.personality.about()}\n«${p.sample}»", s.persona == p.wire) {
+                        scope.launch {
+                            c.settings.setPersona(p.wire)
+                            c.speech.speak(p.sample)
+                        }
                     }
                 }
             }
+            Hint("Характер меняет и слова, и темп речи: заботливая говорит медленнее, деловая и шутливая — быстрее.")
         }
         item(key = "more") { MoreToggle(advanced, { advanced = !advanced }) }
 

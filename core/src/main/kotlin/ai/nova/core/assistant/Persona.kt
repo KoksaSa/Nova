@@ -5,9 +5,23 @@ import ai.nova.core.nlp.Rx
 
 /** Характер Нова: как она разговаривает. Команды выполняются одинаково — меняются только слова. */
 enum class Persona(val wire: String, val title: String, val hint: String) {
-    CARING("caring", "Заботливая", "мягко и внимательно, замечает настроение"),
-    BUSINESS("business", "Деловая", "коротко и по делу, без лишних слов"),
-    PLAYFUL("playful", "Шутливая", "с лёгким юмором и весельем");
+    CARING("caring", "Заботливая", "тепло и внимательно, на «вы»: «Готово, записала. Если что — я рядом»"),
+    BUSINESS("business", "Деловая", "сухо и коротко, предметом: «Расход: 500 ₽, продукты»"),
+    PLAYFUL("playful", "Шутливая", "живо и с обращением: «Золотце! Записала 500 ₽»");
+
+    /** Как характер звучит на одном и том же деле — для настроек и проверки. */
+    val sample: String get() = personality.sample
+
+    /**
+     * Темп речи: характер слышно не только в словах. Заботливая говорит чуть медленнее и мягче,
+     * деловая и шутливая — быстрее. Настройка скорости у человека умножается на это, а не заменяется.
+     */
+    val pace: Float
+        get() = when (this) {
+            CARING -> 0.94f
+            BUSINESS -> 1.08f
+            PLAYFUL -> 1.04f
+        }
 
     /** Поведенческий профиль: что именно уходит в системный промпт модели. */
     val personality: Personality
@@ -71,7 +85,12 @@ enum class Persona(val wire: String, val title: String, val hint: String) {
             else -> "Доброй ночи"
         }
         val name = userName?.trim()?.takeIf { it.isNotEmpty() }
-        return if (name == null) "$hello!" else "$hello, $name!"
+        // Утренняя сводка — первое, что человек слышит за день: характер должен звучать и здесь.
+        return when (this) {
+            CARING -> if (name == null) "$hello!" else "$hello, $name!"
+            BUSINESS -> if (name == null) "$hello." else "$hello, $name."
+            PLAYFUL -> if (name == null) "$hello! Ну что, поехали?" else "$hello, $name! Поехали!"
+        }
     }
 
     /** Ответ на приветствие, «как дела», «спасибо», «пока» в своём характере; null — обычный ответ. */
@@ -113,11 +132,6 @@ enum class Persona(val wire: String, val title: String, val hint: String) {
         }
     }
 
-    /** Короткая приписка к выполненному делу (только у шутливой и не каждый раз). */
-    fun flourish(seed: Long): String? = when (this) {
-        PLAYFUL -> if (seed % 3 == 0L) listOf("Готово быстрее, чем вы моргнули.", "Я сегодня в ударе.", "Можно аплодировать.", "Записала крупным почерком.")[((seed / 3) % 4).toInt()] else null
-        else -> null
-    }
 }
 
 /** Факты о себе, которые Нова предлагает запомнить: «у меня кот Барсик», «я врач», «мой размер обуви 38». */

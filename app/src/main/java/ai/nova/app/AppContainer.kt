@@ -375,7 +375,7 @@ class AppContainer(private val context: Context) {
             ai.nova.core.ai.LocalChat.systemPrompt(
                 s.assistantName,
                 s.userName.takeIf { n -> n.isNotBlank() },
-                ai.nova.core.assistant.Persona.of(s.persona).personality.skillStyle,
+                ai.nova.core.assistant.Persona.of(s.persona).personality.localPrompt,
             )
         }
     }
@@ -516,10 +516,14 @@ class AppContainer(private val context: Context) {
     val voskEngine = VoskEngine(voskModels)
     val systemStt = AndroidSpeechRecognizerProvider(context)
     val offlineStt = VoskSpeechProvider(voskEngine, voskModels)
+    /** Темп речи под характер: заботливая медленнее, деловая и шутливая быстрее. */
+    private fun personaPace(): Float =
+        ai.nova.core.assistant.Persona.of(settings.settings.value.persona).pace
+
     /** Синтезатор речи подключается только когда понадобится (не при запуске из будильника/синхронизации). */
     private val ttsLazy = lazy { AndroidTtsProvider(
             context,
-            rate = { settings.settings.value.speechRate },
+            rate = { (settings.settings.value.speechRate * personaPace()).coerceIn(0.5f, 2f) },
             pitch = { settings.settings.value.speechPitch },
             voiceName = { settings.settings.value.voiceName },
             engineName = { settings.settings.value.ttsEngine },
@@ -536,7 +540,7 @@ class AppContainer(private val context: Context) {
             val s = settings.settings.value
             novaVoiceModels.effectiveFor(s.novaVoice, ai.nova.core.nlp.Gender.ofAssistant(s.assistantName))
         },
-        rate = { settings.settings.value.speechRate },
+        rate = { (settings.settings.value.speechRate * personaPace()).coerceIn(0.5f, 2f) },
         pitch = { settings.settings.value.speechPitch },
         volume = { settings.settings.value.speechVolume },
         customStress = { customStress },

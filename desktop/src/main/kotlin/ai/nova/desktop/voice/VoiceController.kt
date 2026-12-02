@@ -62,8 +62,10 @@ class VoiceController(private val c: DesktopContainer) {
     fun say(text: String) {
         syncDevices()
         val s = c.settings.value
-        val spoken = s.voiceMode == "nova" && nova.anyReady() && nova.speak(text, s.novaVoice, s.novaSpeed / 100f)
-        if (!spoken) output.speak(text, s.voiceName, s.speechRate)
+        // Характер слышно и в темпе: заботливая говорит медленнее, деловая и шутливая — быстрее.
+        val pace = ai.nova.core.assistant.Persona.of(s.persona).pace
+        val spoken = s.voiceMode == "nova" && nova.anyReady() && nova.speak(text, s.novaVoice, (s.novaSpeed / 100f) * pace)
+        if (!spoken) output.speak(text, s.voiceName, s.speechRate + Math.round((pace - 1f) * 25f))
     }
 
     private fun stopSpeech() { nova.stop(); output.stop() }

@@ -216,6 +216,8 @@ private fun ProfileSection(c: DesktopContainer, s: DesktopSettings.Values) {
             SectionLabel("Характер")
             Segmented(Persona.entries.map { it.wire to it.title }, s.persona, { v -> c.settings.update { it.copy(persona = v) } })
             Hint(Persona.of(s.persona).hint.replaceFirstChar { it.uppercase() } + ".")
+            // Пример сразу показывает разницу: «деловая» и «шутливая» звучат по-разному на одном и том же деле.
+            Hint("Так это звучит: «" + Persona.of(s.persona).sample + "»")
         }
     }
 }

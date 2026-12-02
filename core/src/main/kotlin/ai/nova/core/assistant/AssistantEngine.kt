@@ -108,6 +108,12 @@ data class AssistantReply(
      * и приглушение музыки «глушат» саму песню на десять-двадцать секунд.
      */
     val mediaPlaying: Boolean = false,
+    /**
+     * Текст уже сказан характером (модель по своему промпту, приветствие, шутка).
+     * Такой ответ не переписываем механическими правилами [PersonaVoice] — иначе «мой хороший» и
+     * деловые точки наложатся на чужой стиль.
+     */
+    val personaStyled: Boolean = false,
 )
 
 /** Последний сбой AI — для экрана настроек: что именно не так с подключением. */
@@ -313,13 +319,24 @@ class AssistantEngine(
         return reply.copy(text = RuGender.masculine(reply.text))
     }
 
-    private suspend fun decoratePersona(reply: AssistantReply, cfg: AssistantSettings): AssistantReply = when (cfg.persona) {
-        Persona.PLAYFUL -> {
-            val extra = if (reply.changedData && !reply.awaitingAnswer && !reply.awaitingConfirmation && !reply.sensitive) cfg.persona.flourish(time.now().epochSecond) else null
-            if (extra != null) reply.copy(text = reply.text.trimEnd() + " " + extra) else reply
+    private suspend fun decoratePersona(reply: AssistantReply, cfg: AssistantSettings): AssistantReply {
+        val seed = time.now().epochSecond
+        val voiced = if (reply.personaStyled) reply else reply.copy(
+            text = PersonaVoice.apply(
+                reply.text, cfg.persona, seed,
+                PersonaVoice.Flags(
+                    changedData = reply.changedData,
+                    sensitive = reply.sensitive,
+                    awaitingAnswer = reply.awaitingAnswer,
+                    awaitingConfirmation = reply.awaitingConfirmation,
+                    speakLanguage = reply.speakLanguage,
+                ),
+            ),
+        )
+        return when (cfg.persona) {
+            Persona.CARING -> withSuggestion(voiced)
+            else -> voiced
         }
-        Persona.BUSINESS -> if (reply.speakLanguage == null) reply.copy(text = reply.text.replace("!", ".").replace("..", ".")) else reply
-        Persona.CARING -> withSuggestion(reply)
     }
 
     /** Предложение помощи заботливой Новы — одно на ответ, с паузой и без повторов. */
@@ -358,11 +375,12 @@ class AssistantEngine(
     private suspend fun personaTurn(text: String, cfg: AssistantSettings): AssistantReply? {
         Persona.switch(text)?.let { p ->
             runCatching { onPersona(p) }
-            return AssistantReply(Persona.switched(p))
+            return AssistantReply(Persona.switched(p), personaStyled = true)
         }
         if (Persona.isAsk(text)) {
             return AssistantReply(
                 "Сейчас я ${cfg.persona.title.lowercase()}: ${cfg.persona.hint}. Можно сменить: «будь заботливой», «будь деловой» или «будь шутливой».",
+                personaStyled = true,
             )
         }
         return null
@@ -387,12 +405,12 @@ class AssistantEngine(
                 else -> "Давайте поговорим. Не поздно для вас?"
             }
         }
-        return AssistantReply(text, expectFollowUp = true, awaitingAnswer = true)
+        return AssistantReply(text, expectFollowUp = true, awaitingAnswer = true, personaStyled = true)
     }
 
     private suspend fun smallTalk(text: String, cfg: AssistantSettings): AssistantReply? {
         val low = runCatching { habits?.moodLow() == true && !cfg.locked }.getOrDefault(false)
-        return cfg.persona.smallTalk(text, time.zonedNow().hour, cfg.userName, low)?.let { AssistantReply(it) }
+        return cfg.persona.smallTalk(text, time.zonedNow().hour, cfg.userName, low)?.let { AssistantReply(it, personaStyled = true) }
     }
 
     /** «У меня кот Барсик» — предлагаем запомнить, если такого в памяти ещё нет. */
@@ -521,7 +539,7 @@ class AssistantEngine(
             offline = cfg.useAI,
         )
         val history = (if (cfg.locked) emptyList() else localHistory()) + ChatMessage(ChatMessage.Role.USER, text)
-        val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.skillStyle) +
+        val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt) +
             researchFacts(text)?.let { "\n\n$it" }.orEmpty()
         val out = try {
             lc.reply(
@@ -535,7 +553,7 @@ class AssistantEngine(
             Logger.w(TAG, "Офлайн-модель не ответила", e)
             null
         }?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return AssistantReply(out, offline = cfg.useAI, provider = "Офлайн-модель", link = lastResearchLink)
+        return AssistantReply(out, offline = cfg.useAI, provider = "Офлайн-модель", link = lastResearchLink, personaStyled = true)
     }
 
     /**
@@ -595,7 +613,7 @@ class AssistantEngine(
 
     /** Ответ модели как собеседника — без инструкции про JSON и действия. */
     private suspend fun chatReply(provider: AIProvider, text: String, cfg: AssistantSettings): AssistantReply? {
-        val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.skillStyle) +
+        val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt) +
             researchFacts(text)?.let { "\n\n$it" }.orEmpty()
         val history = (if (cfg.locked) emptyList() else context.messages.takeLast(6)) + ChatMessage(ChatMessage.Role.USER, text)
         val answer = try {
@@ -607,7 +625,7 @@ class AssistantEngine(
             return null
         }
         if (answer.isEmpty() || looksLikeRefusal(answer)) return localAnswer(text, cfg)
-        return AssistantReply(answer, usedAI = true, link = lastResearchLink)
+        return AssistantReply(answer, usedAI = true, link = lastResearchLink, personaStyled = true)
     }
 
     /**
@@ -1910,8 +1928,17 @@ class AssistantEngine(
         val media = result.outcomes.isNotEmpty() && plan.actions.any {
             it is AssistantAction.Device && (it.command is DeviceCommand.Play || it.command is DeviceCommand.Media)
         }
+        // Ведёт ответ модель — значит, её слова уже в характере по промпту: механические правила
+        // (деловые точки, «Золотце!») наложились бы на чужой стиль. Когда текст собрали действия
+        // или уточнение, говорит код — такой ответ характер и раскрашивает.
+        val modelLed = usedAI && (
+            plan.preface.isNotBlank() ||
+                (plan.actions.isEmpty() && plan.reply.isNotBlank()) ||
+                (onlyMutations && plan.reply.isNotBlank() && !result.hasErrors && result.outcomes.isNotEmpty())
+            )
         val reply = AssistantReply(
             endsDialog = recording || media,
+            personaStyled = modelLed,
             text = parts.filter { it.isNotBlank() }.joinToString("\n").trim().replace("{name}", name),
             outcomes = result.outcomes,
             awaitingConfirmation = result.pendingConfirmation != null,
