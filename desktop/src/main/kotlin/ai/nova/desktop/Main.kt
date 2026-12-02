@@ -46,6 +46,8 @@ fun main(args: Array<String>) {
     // Кириллица из Vosk: JNA по умолчанию раскодирует строки из C в ANSI-кодовой странице Windows
     // (на русской системе — 1251), а модель отдаёт UTF-8. Отсюда были кракозябры в распознанной речи.
     System.setProperty("jna.encoding", "UTF-8")
+    // Сертификаты системы: иначе в сети с корпоративным прокси HTTPS к серверу не проходит.
+    SystemCertificates.install()
     val dataDir = DesktopContainer.defaultDataDir()
     val log = FileLogSink.install(dataDir)
     Logger.i("App", "Нова ${AppVersion.current} запускается")

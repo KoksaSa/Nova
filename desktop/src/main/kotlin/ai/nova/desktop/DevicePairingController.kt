@@ -92,7 +92,12 @@ class DevicePairingController(
                     auth.adopt(session)
                     _state.value = State.Linked(session.email)
                     Logger.i(TAG, "Компьютер подключён к аккаунту ${session.email}")
-                    runCatching { onLinked() }
+                    // Синхронизация идёт отдельной задачей: экран «Аккаунт» тут же перерисовывается
+                    // на «вошли», вызывается cancel(), и синхронизация в этой корутине была бы отменена.
+                    scope.launch {
+                        runCatching { onLinked() }
+                            .onFailure { Logger.w(TAG, "Обмен с телефоном после связки не удался", it) }
+                    }
                     return
                 }
             }

@@ -316,7 +316,11 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
     suspend fun syncNow() {
         if (auth.userId == null) return
         syncEngine.sync().let { report ->
-            if (!report.ok && !report.offline) Logger.w("Sync", "Синхронизация не удалась: ${report.error}")
+            when {
+                report.ok -> Logger.i("Sync", "Обмен с сервером: получено ${report.pulled}, отправлено ${report.pushed}")
+                report.offline -> Logger.w("Sync", "Нет связи с сервером: ${report.error}")
+                else -> Logger.w("Sync", "Синхронизация не удалась: ${report.error}")
+            }
         }
     }
 
