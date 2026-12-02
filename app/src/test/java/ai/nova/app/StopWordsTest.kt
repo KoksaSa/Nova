@@ -35,6 +35,20 @@ class StopWordsTest {
         assertFalse(StopWords.isName(""))
     }
 
+    /**
+     * Имя в конце накопленной фразы — тоже обращение: пока Нова читает сказку, в распознаватель
+     * приходит «[unk] нова», и прежняя проверка «вся фраза — это имя» его отбрасывала.
+     */
+    @Test fun nameAtTheTailInterrupts() {
+        assertTrue(StopWords.endsWithName("нова"))
+        assertTrue(StopWords.endsWithName("[unk] нова"))
+        assertTrue(StopWords.endsWithName("и жили они долго нова"))
+        assertTrue(StopWords.endsWithName("Нова, стоп"))
+        assertFalse(StopWords.endsWithName("новая погода на завтра"))
+        assertFalse(StopWords.endsWithName("новая книга в магазине"))
+        assertFalse(StopWords.endsWithName(""))
+    }
+
     /** Распознаватель не услышит имя, которого нет в его словаре. */
     @Test fun grammarKnowsStopWordsAndName() {
         val g = StopWords.grammar("Нова")

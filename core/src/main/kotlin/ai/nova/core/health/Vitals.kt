@@ -145,6 +145,8 @@ class Vitals(private val store: HabitStore, private val time: TimeSource) {
 
         // --- Вопросы
         if (!question && !rx("""за\s+(?:неделю|месяц)|динамик""").containsMatchIn(n)) return null
+        // «Сколько шагов в день нужно», «как считают пульс» — общие вопросы, на них отвечает интернет, а не мои записи.
+        if (!rx("""(?:^|\s)(?:я|мне|меня|мой|моя|мое|моё|мои|моих|покажи|покажите|динамика|статистика|сегодня|вчера|вчерашн|позавчера)(?:\s|$)""").containsMatchIn(n)) return null
         val month = rx("""месяц""").containsMatchIn(n)
         val days = if (month) 30L else 7L
         return when {

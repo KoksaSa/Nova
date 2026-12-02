@@ -1159,6 +1159,13 @@ class LocalCommandParser(private val dates: RuDateTimeParser = RuDateTimeParser(
         }
         val amount = tokens[amountIdx].number?.takeIf { it > 0 && it <= Money.MAX_AMOUNT } ?: return null
         val currencyNext = Money.currencyWords.containsKey(tokens.getOrNull(amountIdx + 1)?.norm)
+        // «Какая игра стала игрой года в 2026 году» — год, а не сумма: без валюты и глагола траты
+        // такое число деньгами не считаем, иначе вопрос превращается в расход.
+        if (!currencyNext && !hasVerb && !explicit && amount >= 1900 && amount <= 2100 &&
+            Regex("""(?:^|\s)(?:год|году|года|годов|годам|годами|годах)(?:\s|$)""").containsMatchIn(n)
+        ) return null
+        // Вопрос — не рассказ о трате.
+        if (original.trim().endsWith("?")) return null
         val desc = descriptionFrom(tokens, amountIdx)
         val categoryHit = ExpenseCategories.categorize(desc.ifEmpty { original }) != ExpenseCategories.OTHER
         val hasPrep = tokens.any { it.norm == "на" || it.norm == "за" }

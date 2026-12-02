@@ -77,6 +77,17 @@ object StopWords {
         return at <= 1 && tokens.count { it !in nameWords && it != "пожалуйста" } <= 2
     }
 
+    /**
+     * Имя прозвучало в конце фразы: «…нова». Нужно для потока распознавания, где к имени прилипает
+     * всё, что микрофон услышал раньше (эхо собственной речи Нова приходит как «[unk]»).
+     */
+    fun endsWithName(text: String, name: String = "нова"): Boolean {
+        val tokens = RuTokenizer.normalize(text).split(' ', ',', '.', '!', '?').map { it.trim() }.filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return false
+        val nameWords = nameWords(name)
+        return tokens.takeLast(2).any { it in nameWords }
+    }
+
     /** Как имя ассистента приходит из распознавания: только само слово, без «пожалуйста» и лишних фраз. */
     private fun nameWords(name: String): List<String> =
         listOf(RuTokenizer.normalize(name).trim().ifBlank { "нова" }).filter { it.isNotBlank() && ' ' !in it }
@@ -139,6 +150,7 @@ class StopWordWatcher(private val context: Context, private val engine: VoskEngi
             var lastVoiceAt = 0L
             val startedAt = android.os.SystemClock.elapsedRealtime()
             var warmedUp = false
+            var lastDiagAt = 0L
             while (isActive) {
                 val n = record.read(buffer, 0, buffer.size)
                 // Ошибка чтения (микрофон занят или отобран) — выходим; пустое чтение не должно грузить процессор.
@@ -147,9 +159,16 @@ class StopWordWatcher(private val context: Context, private val engine: VoskEngi
                 val level = rms(buffer, n)
                 // Шумовой фон обновляем только на тихих кадрах, иначе собственный голос поднимет порог.
                 if (level < floor * 1.5 || floor == 0.0) floor = floor * 0.9 + level * 0.1
-                val threshold = maxOf(MIN_RMS, floor * 3.5)
-                loudFrames = if (level > threshold) loudFrames + 1 else 0
+                val threshold = maxOf(MIN_RMS, floor * 3.0)
                 val now = android.os.SystemClock.elapsedRealtime()
+                // Диагностика для разбора «не перебивается»: тихо ли в микрофоне и что слышит распознаватель.
+                if (now - lastDiagAt >= DIAG_MS) {
+                    lastDiagAt = now
+                    val heard = runCatching { partialText(recognizer.partialResult) }.getOrDefault("")
+                    Logger.d(TAG, "уровень ${level.toInt()} порог ${threshold.toInt()} голос ${now - lastVoiceAt <= VOICE_AFTER_MS}" +
+                        if (heard.isBlank()) "" else " слышу: $heard")
+                }
+                loudFrames = if (level > threshold) loudFrames + 1 else 0
                 if (loudFrames >= VOICE_FRAMES) lastVoiceAt = now
                 // Первые мгновения новой фразы — атака собственного голоса и «разогрев» эхоподавления:
                 // в это время команды не слушаем, иначе Нова обрывает сама себя на первом слове.
@@ -164,16 +183,20 @@ class StopWordWatcher(private val context: Context, private val engine: VoskEngi
                 val voiceHeard = now - lastVoiceAt <= VOICE_AFTER_MS
                 if (recognizer.acceptWaveForm(buffer, n)) {
                     // Итог фразы: слово остановки — с проверкой уверенности, имя — по словам результата.
-                    if (voiceHeard && heardStop(recognizer.result)) return@withContext Interruption.STOP_WORD
-                    if (voiceHeard && StopWords.isName(textOf(recognizer.result), name)) return@withContext Interruption.SPEECH
+                    val said = textOf(recognizer.result)
+                    if (voiceHeard && said.isNotEmpty()) {
+                        if (heardStop(recognizer.result) || StopWords.endsWithStop(said, name)) return@withContext Interruption.STOP_WORD
+                        if (StopWords.endsWithName(said, name) || StopWords.isName(said, name)) return@withContext Interruption.SPEECH
+                    }
                 } else {
                     // Ждать конца фразы не нужно: слово распознаётся уже на лету.
-                    // Достаточно одного точного результата: громкость голоса и эхоподавление уже отсеяли шум и эхо.
+                    // Смотрим на конец фразы: распознаватель копит всё, что слышал, и «стоп» приходит
+                    // не одним словом, а хвостом («[unk] стоп») — целиком такая фраза командой не считается.
                     val heard = partialText(recognizer.partialResult)
                     if (voiceHeard && heard.isNotEmpty()) {
-                        if (StopWords.isStop(heard, name)) return@withContext Interruption.STOP_WORD
+                        if (StopWords.endsWithStop(heard, name)) return@withContext Interruption.STOP_WORD
                         // Позвали по имени — замолкаем и слушаем, что человек хотел сказать.
-                        if (StopWords.isName(heard, name)) return@withContext Interruption.SPEECH
+                        if (StopWords.endsWithName(heard, name)) return@withContext Interruption.SPEECH
                     }
                 }
             }
@@ -233,14 +256,20 @@ class StopWordWatcher(private val context: Context, private val engine: VoskEngi
     companion object {
         private const val TAG = "StopWord"
         private const val MIN_CONFIDENCE = 0.65
-        /** Нижний порог речи: тише этого — шум комнаты, а не голос. */
-        private const val MIN_RMS = 900.0
+        /**
+         * Нижний порог речи: тише этого — шум комнаты, а не голос.
+         * На телефоне тихая комната даёт 10–200, эхо собственной речи после эхоподавления — до 300,
+         * а голос человека рядом — от тысячи. Порог ниже 300 пропускал бы шипение микрофона.
+         */
+        private const val MIN_RMS = 300.0
+        /** Как часто писать в лог уровень микрофона и услышанное — для разбора «не перебивается». */
+        private const val DIAG_MS = 800L
         /** Сколько кадров подряд должно быть громко: ~200 мс при кадре 30–40 мс. */
         private const val SPEECH_FRAMES = 6
         /** Сколько кадров живого голоса нужно, чтобы поверить слову остановки: ~120 мс. */
         private const val VOICE_FRAMES = 3
         /** Сколько ждём конца слова после живого голоса: итог распознавателя приходит с задержкой ~0,5 с. */
-        private const val VOICE_AFTER_MS = 900L
+        private const val VOICE_AFTER_MS = 1500L
         /** Сколько не слушаем команды в начале фразы: эхо атаки и разогрев эхоподавления. */
         private const val GRACE_MS = 700L
     }

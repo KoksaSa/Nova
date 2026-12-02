@@ -80,6 +80,9 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         expectSuccess = false
     }
 
+    /** Факты из открытых источников для ответов на любые вопросы: без ключей и настроек. */
+    val research = ai.nova.core.skills.ResearchService(http)
+
     /**
      * Локальная модель на компьютере: llama.cpp и GGUF-файл в папке данных.
      * Сервер поднимается только когда модель включена в настройках.
@@ -167,6 +170,7 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         habits = Habits(store.habits, time),
         onPersona = { p -> settings.update { it.copy(persona = p.wire) } },
         localChat = llm.chat,
+        research = research,
         expensesBetween = { a, b -> store.expenses.between(a, b) },
         agent = agentCore,
         cooking = store.cooking,

@@ -22,6 +22,7 @@ import ai.nova.core.search.SearchService
 import ai.nova.core.util.Logger
 import ai.nova.core.util.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -140,6 +141,11 @@ class AssistantEngine(
     private val onNotUnderstood: (String) -> Unit = {},
     /** Офлайн-модель на телефоне: свободные вопросы без интернета и ключей. */
     private val localChat: ai.nova.core.ai.LocalChat? = null,
+    /**
+     * Ответы на любые вопросы: перед моделью собираем факты из открытых источников (Википедия,
+     * короткие ответы DuckDuckGo, новости). Без ключей и настроек — работает сразу после установки.
+     */
+    private val research: ai.nova.core.skills.ResearchService? = null,
     /** Вода, лекарства, привычки, дыхание. */
     private val habits: ai.nova.core.health.Habits? = null,
     /** Строка про траты за день для «итогов дня» (null — не показывать). */
@@ -169,6 +175,9 @@ class AssistantEngine(
 
     val context = ConversationContext(time)
     private val mutex = Mutex()
+
+    /** Ссылка на источник последнего ответа — остаётся в истории, чтобы можно было открыть. */
+    @Volatile private var lastResearchLink: String? = null
 
     /** Сколько не пробовать облачный AI после сбоя: иначе каждый вопрос снова ждёт таймаут сети. */
     private val AI_COOLDOWN_MS = java.time.Duration.ofMinutes(2).toMillis()
@@ -512,9 +521,11 @@ class AssistantEngine(
             offline = cfg.useAI,
         )
         val history = (if (cfg.locked) emptyList() else localHistory()) + ChatMessage(ChatMessage.Role.USER, text)
+        val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.skillStyle) +
+            researchFacts(text)?.let { "\n\n$it" }.orEmpty()
         val out = try {
             lc.reply(
-                ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.skillStyle),
+                system,
                 history,
                 onChunk = dialog.chunkSink,
             )
@@ -524,7 +535,7 @@ class AssistantEngine(
             Logger.w(TAG, "Офлайн-модель не ответила", e)
             null
         }?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return AssistantReply(out, offline = cfg.useAI, provider = "Офлайн-модель")
+        return AssistantReply(out, offline = cfg.useAI, provider = "Офлайн-модель", link = lastResearchLink)
     }
 
     /**
@@ -538,6 +549,41 @@ class AssistantEngine(
         return ai.nova.core.ai.LocalChat.isSmallTalk(text) && localParser.parse(text, time.now(), time.zone()) == null
     }
 
+    /**
+     * Факты из интернета к вопросу — их получает модель перед ответом.
+     *
+     * Нова должна отвечать на любой вопрос, а не только на тот, что есть в её записях. Поэтому
+     * на вопрос сначала ищем короткие факты в открытых источниках и подкладываем их в системный
+     * промпт: модель отвечает по делу, а не по памяти. Команды и вопросы о своих записях не трогаем —
+     * там интернет только мешает.
+     */
+    private suspend fun researchFacts(text: String): String? {
+        val service = research ?: return null
+        if (!looksLikeWorldQuestion(text)) return null
+        val dossier = try {
+            withTimeoutOrNull(RESEARCH_TIMEOUT_MS) { service.gather(text) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w(TAG, "Поиск фактов не сработал: ${e::class.simpleName}")
+            null
+        } ?: return null
+        if (dossier.isEmpty) return null
+        lastResearchLink = dossier.link
+        return "Факты из интернета по вопросу (опирайся на них, ссылки вслух не читай):\n${dossier.prompt()}"
+    }
+
+    /** Вопрос о мире, а не команда и не вопрос о своих записях. */
+    private fun looksLikeWorldQuestion(text: String): Boolean {
+        val t = ai.nova.core.nlp.RuTokenizer.normalize(text)
+        if (t.isEmpty() || t.length > 200) return false
+        if (COMMAND_VERB.containsMatchIn(t)) return false
+        if (PERSONAL_TOPIC.containsMatchIn(t)) return false
+        if (text.trim().endsWith("?") || QUESTION_WORD.containsMatchIn(t) || QUESTION_INSIDE.containsMatchIn(t)) return true
+        // «игра года 2026» без вопросительного слова — всё равно фактический вопрос: год выдаёт запрос о событии.
+        return YEAR_IN_TEXT.containsMatchIn(t) && t.any { it == ' ' }
+    }
+
     /** Модель вместо ответа сказала, что не поняла фразу. */
     private fun looksLikeRefusal(reply: String): Boolean {
         if (reply.isBlank()) return true
@@ -549,7 +595,8 @@ class AssistantEngine(
 
     /** Ответ модели как собеседника — без инструкции про JSON и действия. */
     private suspend fun chatReply(provider: AIProvider, text: String, cfg: AssistantSettings): AssistantReply? {
-        val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.skillStyle)
+        val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.skillStyle) +
+            researchFacts(text)?.let { "\n\n$it" }.orEmpty()
         val history = (if (cfg.locked) emptyList() else context.messages.takeLast(6)) + ChatMessage(ChatMessage.Role.USER, text)
         val answer = try {
             provider.complete(AIRequest(system = system, messages = history, maxTokens = 300)).text.trim()
@@ -560,7 +607,7 @@ class AssistantEngine(
             return null
         }
         if (answer.isEmpty() || looksLikeRefusal(answer)) return localAnswer(text, cfg)
-        return AssistantReply(answer, usedAI = true)
+        return AssistantReply(answer, usedAI = true, link = lastResearchLink)
     }
 
     /**
@@ -1863,7 +1910,8 @@ class AssistantEngine(
             )
         }
         val words = text.trim().split(Regex("\\s+")).size
-        val question = text.trim().endsWith("?")
+        // Вопрос — не заметка: «какая игра стала игрой года в 2026 году» человек ждёт ответа, а не записи.
+        val question = text.trim().endsWith("?") || looksLikeWorldQuestion(text)
         if (!cfg.useAI && words >= 3 && !question) {
             return AssistantPlan("", emptyList(), slot = SlotRequest.SaveAsNote(text.trim(), "Не совсем поняла команду. Сохранить это как заметку?"))
         }
@@ -1911,6 +1959,26 @@ class AssistantEngine(
 
     companion object {
         private const val TAG = "Assistant"
+        /** Сколько ждём интернет перед ответом: лучше ответ по памяти, чем долгая тишина. */
+        private const val RESEARCH_TIMEOUT_MS = 4000L
+        /** Глагол действия: фраза остаётся командой, даже если начинается с «как» или кончается «?». */
+        private val COMMAND_VERB = Regex(
+            """(?:^|\s)(?:включи|включай|выключи|переключи|поставь|поставьте|включите|выключите|установи|скачай|открой|откройте|запусти|позвони|позвоните|напиши|напишите|отправь|прочитай|прочти|покажи|покажите|запиши|запишите|добавь|добавьте|напомни|напомните|купи|купите|удали|убери|отмени|найди|поищи|закажи|забронируй|создай|сделай|переведи|загугли|построй)(?:\s|$)""",
+        )
+        /** Вопрос о своих записях, деньгах и устройстве: там интернет не нужен. */
+        private val PERSONAL_TOPIC = Regex(
+            """(?:^|\s)(?:у меня|у тебя|мне|меня|мной|мо[йяеюи]|моего|моей|моих|наш(?:а|и|е|его|ей|их)?|тво[йяеюи]|тебя|себя|я|таймер|будильник)(?:\s|$)|(?<![а-яё])(?:заряд|напомин|задач|заметк|расход|трат|потрат|покупк|сообщени|календар)""",
+        )
+        /** Вопросительный оборот внутри фразы: «метод помидора что это», «правила игры в шахматы». */
+        private val QUESTION_INSIDE = Regex(
+            """(?:^|\s)что\s+(?:это|такое)(?:\s|$)|(?:^|\s)правила\s+\S|(?:^|\s)(?:самый|самая|самое|самые)\s+\S""",
+        )
+        /** Год в фразе: «игра года 2026» — вопрос о событии, даже без вопросительного слова. */
+        private val YEAR_IN_TEXT = Regex("""(?:^|[^\d])(?:19|20)\d{2}(?:[^\d]|$)""")
+        /** С какого слова начинается вопрос о мире. */
+        private val QUESTION_WORD = Regex(
+            """^(?:а\s+|и\s+|ну\s+)?(?:что|кто|как|какой|какая|какое|какие|каким|какую|чем|где|когда|почему|зачем|сколько|откуда|куда|чей|чь[яёи]|правда\s+ли|можно\s+ли|стоит\s+ли|есть\s+ли|бывает\s+ли|расскажи|расскажите|объясни|объясните|подскажи|подскажите|поясни|сам(?:ый|ая|ое|ые)|правила|инструкция|история|определение|биография|о\s*ч[её]м)(?:\s|$)""",
+        )
         private val DIALOG_TTL: java.time.Duration = java.time.Duration.ofMinutes(10)
         private val REPEAT = Regex("""^(?:повтори|повтори пожалуйста|повтори еще раз|повтори ещё раз|повтори последнее|повтори ответ|что ты сказала|что ты сказал|что ты говоришь|что ты там сказала|еще раз|ещё раз|скажи еще раз|скажи ещё раз|не расслышал|не расслышала|я не расслышал|я не расслышала|не поняла повтори|не понял повтори|что-что|что что|чего|а)$""")
         private val MORE = Regex("""^(?:а\s+)?(?:давай\s+)?(?:ещ[её]|еще)(?:\s+(?:одну|один|одно|разок|пожалуйста|давай|анекдот|шутку|факт|комплимент|цитату|тост|скороговорку|загадку))?$""")

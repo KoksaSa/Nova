@@ -30,6 +30,8 @@ class TestEnv(
     lockPolicy: () -> ai.nova.core.assistant.LockPolicy? = { null },
     private val skillsFactory: ((FixedTimeSource) -> ai.nova.core.skills.Skills)? = null,
     private val localChat: ai.nova.core.ai.LocalChat? = null,
+    /** Интернет-факты для ответов на вопросы (в тестах — подменённый источник). */
+    private val research: ai.nova.core.skills.ResearchService? = null,
     /** Обёртка над тратами (например, передача в Финансовый помощник). */
     wrapExpenses: (ai.nova.core.domain.ExpenseRepository) -> ai.nova.core.domain.ExpenseRepository = { it },
 ) {
@@ -81,6 +83,7 @@ class TestEnv(
         routines = { store.routines.all() }, shoppingItems = { store.shopping.all() },
         skills = skillsFactory?.invoke(time),
         localChat = localChat,
+        research = research,
         habits = Habits(store.habits, time),
         daySpend = { d -> store.expenses.between(d, d).takeIf { it.isNotEmpty() }?.let { "Потрачено: ${it.sumOf { e -> e.amountMinor } / 100} ₽." } },
         onPersona = { onPersona(it) },

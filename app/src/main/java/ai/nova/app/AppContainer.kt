@@ -60,6 +60,9 @@ class AppContainer(private val context: Context) {
     /** Что Нова сделала: журнал действий, только на этом телефоне. */
     val journal = ai.nova.app.diagnostics.ActionJournal(context)
 
+    /** Факты из открытых источников для ответов на любые вопросы: без ключей и настроек. */
+    val research: ai.nova.core.skills.ResearchService by lazy { ai.nova.core.skills.ResearchService(http) }
+
     /** Клиент создаётся при первом запросе: его загрузка на старте съедала секунды и приводила к ANR. */
     val http: HttpClient by lazy {
         HttpClient(Android) {
@@ -423,6 +426,7 @@ class AppContainer(private val context: Context) {
         onNotUnderstood = { ai.nova.app.diagnostics.Diagnostics.rememberUnknown(context, it) },
         onExecuted = { actions, reply -> journal.log(actions, reply) },
         localChat = offlineLlm,
+        research = research,
         habits = health,
         daySpend = ::daySpend,
         onPersona = { p -> appScope.launch { settings.setPersona(p.wire) } },
