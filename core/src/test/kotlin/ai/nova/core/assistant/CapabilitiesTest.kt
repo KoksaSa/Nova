@@ -1,0 +1,96 @@
+package ai.nova.core.assistant
+
+import ai.nova.core.TestEnv
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * «Что ты умеешь» голосом — короткий список категорий, а не стена примеров,
+ * и подробный ответ только на названную категорию.
+ */
+class CapabilitiesTest {
+
+    private val p = LocalCommandParser()
+    private fun plan(text: String) = p.parse(text, NOW, ZONE)
+
+    @Test fun menuListsCategoriesAndAsksWhatToTell() {
+        val reply = plan("что ты умеешь")!!.reply
+        assertTrue(reply.contains("без интернета"), reply)
+        assertTrue(reply.contains("записи"), reply)
+        assertTrue(reply.contains("деньги"), reply)
+        assertTrue(reply.contains("поиск"), reply)
+        assertTrue(reply.endsWith("О чём рассказать подробнее?"), reply)
+        // Никакой стены примеров команд: меню — одна-две фразы.
+        assertTrue(reply.length < 400, "меню слишком длинное: ${reply.length}")
+        assertFalse(reply.contains("Примеры команд"), reply)
+    }
+
+    @Test fun detailsOnlyTheNamedCategory() {
+        val search = plan("о твоих возможностях с поиском")!!.reply
+        assertTrue(search.startsWith("Поиск."), search)
+        listOf("песни", "видео", "интернет", "рецепт", "товар", "записях").forEach { assertTrue(search.contains(it), "$it: $search") }
+        assertTrue(search.contains("Настройки") || search.contains("настройках"), search)
+        // Одна тема — не весь список возможностей.
+        assertFalse(search.contains("будильник"), search)
+        assertFalse(search.contains("Погода"), search)
+
+        val money = plan("расскажи подробнее про деньги")!!.reply
+        assertTrue(money.startsWith("Деньги"), money)
+        assertTrue(money.contains("траты"), money)
+        assertFalse(money.contains("сказк"), money)
+    }
+
+    @Test fun everyCategoryIsReachableByItsName() {
+        // Ответ на «О чём рассказать подробнее?» — просто название категории.
+        val follow = mapOf(
+            "о поиске" to "Поиск", "про музыку" to "Поиск", "о будильниках" to "Записи",
+            "о тратах" to "Деньги", "о телефоне" to "Телефон", "о маршрутах" to "Маршруты",
+            "о погоде" to "Погода", "о здоровье" to "Здоровье", "о сказках" to "Разговор",
+            "нет, лучше про деньги" to "Деньги",
+        )
+        assertTrue(plan("а какие ещё возможности")!!.reply.contains("О чём рассказать подробнее"))
+        follow.forEach { (ask, expected) ->
+            val reply = plan(ask)?.reply
+            assertTrue(reply != null && reply.startsWith(expected), "$ask → $reply")
+        }
+    }
+
+    @Test fun userCanChangeMindBetweenCategories() {
+        val first = plan("а про маршруты")!!.reply
+        assertTrue(first.startsWith("Маршруты"), first)
+        val second = plan("а про погоду?")!!.reply
+        assertTrue(second.startsWith("Погода"), second)
+        assertTrue(second.contains("О чём") || second.contains("другую категорию"), second)
+    }
+
+    @Test fun commandsAndTopicsAreNotHijacked() {
+        // Обычная команда, в которой есть слово «возможность», — не вопрос о нас.
+        assertFalse(plan("добавь к идее холодильника возможность сканировать штрихкоды")!!.reply.contains("О чём рассказать"))
+        assertFalse(Capabilities.isMenuRequest("включи музыку"))
+        assertFalse(Capabilities.isMenuRequest("расскажи про новости"))
+        assertNull(Capabilities.answer("расскажи про новости"))
+        assertNull(Capabilities.answer("включи музыку"))
+        assertFalse(plan("расскажи про новости")?.reply?.contains("О чём рассказать подробнее") == true)
+        // Команды и вопросы о своих данных уходят дальше, в навыки: локальный парсер их не перехватывает.
+        listOf("сколько я потратил вчера", "включи музыку", "напомни позвонить маме в 8").forEach {
+            assertTrue(plan(it)?.reply?.contains("О чём рассказать") != true, it)
+        }
+    }
+
+    @Test fun enginePassesTheAnswerThrough() = runTest {
+        val env = TestEnv()
+        val menu = env.engine.handle("что ты умеешь").text
+        assertTrue(menu.contains("О чём рассказать подробнее?"), menu)
+        val search = env.engine.handle("о твоих возможностях с поиском").text
+        assertTrue(search.startsWith("Поиск"), search)
+        assertFalse(search.contains("будильник"), search)
+    }
+
+    private companion object {
+        val NOW: java.time.Instant = java.time.Instant.parse("2026-09-25T09:00:00Z")
+        val ZONE: java.time.ZoneId = java.time.ZoneId.of("Europe/Moscow")
+    }
+}
