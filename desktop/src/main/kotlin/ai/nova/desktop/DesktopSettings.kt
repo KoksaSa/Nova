@@ -66,6 +66,11 @@ class DesktopSettings(private val file: File) {
         val trayHintShown: Boolean = false,
         /** Автозапуск с Windows уже включали при первом запуске (дальше решает пользователь). */
         val autostartOffered: Boolean = false,
+        // --- Общий профиль аккаунта (имя ассистента, основной AI): синхронизируется с телефоном.
+        /** Когда профиль менялся в последний раз, epoch millis; 0 — ещё не менялся. */
+        val profileUpdatedAt: Long = 0,
+        /** Есть изменения, которых ещё нет в облаке. */
+        val profileDirty: Boolean = false,
     )
 
     private val _state = MutableStateFlow(load())
@@ -75,9 +80,26 @@ class DesktopSettings(private val file: File) {
     private val writer = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "nova-settings").apply { isDaemon = true } }
     private val pending = AtomicBoolean(false)
 
+    /**
+     * Изменить настройки. Поля общего профиля (имя ассистента, основной AI) помечаются как изменённые:
+     * их отправит синхронизация, и они приедут на телефон.
+     */
     @Synchronized
-    fun update(change: (Values) -> Values) {
-        val v = change(_state.value)
+    fun update(change: (Values) -> Values) = publish(markProfileChanged(_state.value, change(_state.value)))
+
+    /** Записать значения, приехавшие с сервера: локальные изменения не помечаются. */
+    @Synchronized
+    fun fromServer(v: Values) = publish(v)
+
+    private fun markProfileChanged(before: Values, after: Values): Values {
+        if (after == before) return after
+        val same = after.assistantName == before.assistantName && after.aiProvider == before.aiProvider &&
+            after.aiModel == before.aiModel && after.aiEndpoint == before.aiEndpoint
+        if (same) return after
+        return after.copy(profileUpdatedAt = System.currentTimeMillis(), profileDirty = true)
+    }
+
+    private fun publish(v: Values) {
         if (v == _state.value) return
         _state.value = v
         if (pending.compareAndSet(false, true)) writer.schedule({ pending.set(false); save(_state.value) }, 500, TimeUnit.MILLISECONDS)
@@ -123,6 +145,8 @@ class DesktopSettings(private val file: File) {
             p["windowMaximized"] = v.windowMaximized.toString()
             p["trayHintShown"] = v.trayHintShown.toString()
             p["autostartOffered"] = v.autostartOffered.toString()
+            p["profileUpdatedAt"] = v.profileUpdatedAt.toString()
+            p["profileDirty"] = v.profileDirty.toString()
             file.parentFile?.mkdirs()
             // Сначала во временный файл, потом подмена: обрыв питания не оставит настройки пустыми.
             val tmp = File(file.parentFile, file.name + ".tmp")
@@ -167,6 +191,8 @@ class DesktopSettings(private val file: File) {
             windowMaximized = p.getProperty("windowMaximized")?.toBooleanStrictOrNull() ?: false,
             trayHintShown = p.getProperty("trayHintShown")?.toBooleanStrictOrNull() ?: false,
             autostartOffered = p.getProperty("autostartOffered")?.toBooleanStrictOrNull() ?: false,
+            profileUpdatedAt = p.getProperty("profileUpdatedAt")?.toLongOrNull() ?: 0L,
+            profileDirty = p.getProperty("profileDirty")?.toBooleanStrictOrNull() ?: false,
         )
     }.getOrDefault(Values())
 }

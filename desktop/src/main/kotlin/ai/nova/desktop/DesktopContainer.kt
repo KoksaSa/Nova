@@ -17,14 +17,22 @@ import ai.nova.core.assistant.Persona
 import ai.nova.core.assistant.QuickAdd
 import ai.nova.core.assistant.ReminderScheduler
 import ai.nova.core.assistant.TargetResolver
+import ai.nova.core.auth.AuthManager
+import ai.nova.core.auth.AuthState
+import ai.nova.core.auth.DeviceLinkClient
+import ai.nova.core.auth.SupabaseAuthClient
 import ai.nova.core.backup.BackupService
 import ai.nova.core.data.LocalStore
 import ai.nova.core.db.NovaDatabase
 import ai.nova.core.health.Habits
 import ai.nova.core.model.Reminder
+import ai.nova.core.remote.PostgrestRemote
+import ai.nova.core.remote.RemoteDataSource
 import ai.nova.core.search.SearchService
 import ai.nova.core.skills.SkillHost
 import ai.nova.core.skills.Skills
+import ai.nova.core.sync.SyncEngine
+import ai.nova.core.sync.SyncStatus
 import ai.nova.core.util.Logger
 import ai.nova.core.util.SystemTimeSource
 import ai.nova.desktop.llm.LocalLlm
@@ -42,6 +50,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Properties
@@ -268,10 +277,71 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
 
     val updates = UpdateChecker(http)
 
+    // --- Аккаунт и синхронизация ------------------------------------------------
+    // Адрес и ключ сервера вшиты в сборку: пользователю не нужно ничего вводить.
+    // Аккаунт нужен только для синхронизации с телефоном — без него всё работает локально.
+
+    private val supabase = DesktopSupabase.config()
+
+    val auth = AuthManager(
+        clientProvider = { supabase.takeIf { it.isConfigured }?.let { SupabaseAuthClient(http, it) } },
+        store = DesktopSessionStore(secrets),
+        time = time,
+    )
+
+    private val deviceLink: DeviceLinkClient? = supabase.takeIf { it.isConfigured }?.let { DeviceLinkClient(http, it) }
+
+    private val profile = DesktopProfile(settings)
+
+    val syncEngine = SyncEngine(
+        local = store,
+        remote = object : RemoteDataSource {
+            // Сессия может обновиться между вызовами — клиент создаётся на каждый запрос.
+            private fun remote() = PostgrestRemote(http, supabase) { force -> auth.accessToken(force) }
+            override suspend fun upsert(table: String, rows: List<kotlinx.serialization.json.JsonObject>) = remote().upsert(table, rows)
+            override suspend fun fetchChanges(table: String, since: java.time.Instant?, afterId: String?, limit: Int) =
+                remote().fetchChanges(table, since, afterId, limit)
+            override suspend fun fetchSingle(table: String) = remote().fetchSingle(table)
+        },
+        profile = profile,
+        userId = { auth.userId },
+    )
+
+    val syncStatus: StateFlow<SyncStatus> get() = syncEngine.status
+
+    /** Связка с телефоном по QR: код на экране, подтверждение на телефоне. */
+    val pairing = DevicePairingController({ deviceLink }, auth, scope) { syncNow() }
+
+    /** Синхронизировать вручную (кнопка в «Аккаунте») или сразу после связки. */
+    suspend fun syncNow() {
+        if (auth.userId == null) return
+        syncEngine.sync().let { report ->
+            if (!report.ok && !report.offline) Logger.w("Sync", "Синхронизация не удалась: ${report.error}")
+        }
+    }
+
+    suspend fun signOut() {
+        pairing.cancel()
+        auth.signOut()
+    }
+
     init {
         // Модель была включена в прошлый раз — поднимаем её в фоне, не задерживая окно.
         val s = settings.value
         if (s.localModelOn) scope.launch { llm.start(LocalModels.byId(s.localModelId)) }
+
+        // Аккаунт и обмен с телефоном: восстанавливаем сессию и сразу подтягиваем изменения.
+        scope.launch {
+            auth.restore()
+            if (auth.state.value is AuthState.SignedIn) syncNow()
+        }
+        // Пока приложение открыто, раз в десять минут забираем изменения с телефона.
+        scope.launch {
+            while (isActive) {
+                kotlinx.coroutines.delay(SYNC_PERIOD_MS)
+                if (auth.state.value is AuthState.SignedIn) syncNow()
+            }
+        }
     }
 
     /** Выход из программы: остановить голос и фоновые задачи, закрыть сеть и базу. */
@@ -285,6 +355,9 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
     }
 
     companion object {
+        /** Как часто подтягивать изменения с телефона, пока окно открыто. */
+        private const val SYNC_PERIOD_MS = 10 * 60 * 1000L
+
         /** %APPDATA%\Nova на Windows, ~/.nova на остальных системах. */
         fun defaultDataDir(): File {
             val appData = System.getenv("APPDATA")

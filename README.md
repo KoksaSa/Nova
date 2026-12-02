@@ -96,6 +96,7 @@
 
 - Локальная база — SQLDelight; на Android она зашифрована **SQLCipher**, ключ хранится в Android Keystore ([DatabaseFactory.kt](app/src/main/java/ai/nova/app/data/DatabaseFactory.kt)).
 - Синхронизация — **local-first** через Supabase, только для вошедших в аккаунт; приложение работает и без аккаунта.
+- **Связка устройств по QR.** На компьютере: «Настройки → Аккаунт» показывает код. На телефоне: «Настройки → Аккаунт → Подключить компьютер» — камера считывает код, и Windows входит в тот же аккаунт. Пароль не вводится, токены телефона никуда не передаются: телефон выдаёт компьютеру одноразовый вход, компьютер меняет его на собственную сессию. Адрес и публичный ключ сервера вшиты в сборку — настраивать ничего не нужно.
 - **Резервная копия** — файл `.novabk`, зашифрован AES-256 паролем пользователя (пароль не восстановить). Есть автокопия по расписанию.
 - Вход в приложение — отпечаток/лицо/PIN; есть режим «скрывать экран» (без скриншотов и в «недавних»).
 - Обновления ставятся только из GitHub Releases этого репозитория и только после проверки подписи, имени пакета и версии.
@@ -114,7 +115,7 @@ core/    Kotlin/JVM-ядро без платформенных зависимо�
          навыки, поиск, AI-провайдеры, синхронизация, резервные копии, экспорт
 app/     Android-клиент: Compose UI, голос, уведомления, виджеты, обновления
 desktop/ Клиент для Windows (Compose Desktop) на том же ядре
-supabase/ SQL-схема и функции проекта Supabase
+supabase/ SQL-схема, функции (device-link, ai-proxy) и тесты проекта Supabase
 scripts/ fetch-vosk-model.sh, signing-key.sh, prepare-desktop-resources.ps1
 docs/    SIGNING.md, agent-core.md, ai-proxy.md
 ```
@@ -154,6 +155,25 @@ NOVA_VERSION_NAME=X.XX.X ./gradlew :app:assembleRelease
 
 Полезные свойства Gradle: `-Pnova.skipAndroid=true` (не собирать Android), `-Pnova.skipDesktop=true`
 (не собирать Windows), `-Pnova.emulator=true` (добавить `x86_64`, чтобы работало на эмуляторе).
+
+---
+
+## Сервер (Supabase)
+
+Клиенты собираются с адресом и публичным ключом проекта из `gradle.properties`
+(`nova.supabaseUrl`, `nova.supabaseKey`); CI может переопределить их через `SUPABASE_URL` и
+`SUPABASE_ANON_KEY`. Публичный ключ по замыслу Supabase не является секретом — данные защищает RLS.
+
+Схема и функции раскатываются из репозитория (один раз на проект):
+
+```bash
+supabase link --project-ref <ref>
+supabase db push                       # таблицы, RLS, триггеры, функции связки устройств
+supabase functions deploy device-link  # вход на Windows по QR: одноразовый вход для того же аккаунта
+```
+
+`device-link` использует только встроенные секреты платформы (`SUPABASE_URL`, `SUPABASE_ANON_KEY`,
+service-ключ), отдельной настройки не требует.
 
 ---
 

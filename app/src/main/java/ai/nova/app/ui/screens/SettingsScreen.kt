@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Place
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -503,6 +504,11 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
     var confirmOut by remember { mutableStateOf(false) }
     var outError by remember { mutableStateOf<String?>(null) }
     var advancedServer by rememberSaveable { mutableStateOf(false) }
+    var scanner by remember { mutableStateOf(false) }
+    if (scanner) {
+        QrLinkScreen(c, onClose = { scanner = false }, onDone = { refresh++ })
+        return
+    }
     NovaScreen(title = "Аккаунт", subtitle = "Синхронизация между устройствами", onBack = onBack) {
         item(key = "account") {
             when (val a = auth) {
@@ -520,6 +526,14 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
                             }.orEmpty() + if (st.report.ok) " ✓" else " — ${st.report.error}"
                         }
                         ValueItem("Синхронизация", status)
+                    }
+                    Group(Modifier.padding(top = 12.dp)) {
+                        RowItem(
+                            title = "Подключить компьютер",
+                            subtitle = "Вход на Windows по QR-коду — без пароля",
+                            icon = Icons.Rounded.QrCode2,
+                            onClick = { scanner = true },
+                        )
                     }
                     Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         PrimaryButton("Синхронизировать", { scope.launch { c.syncEngine.sync(); c.rescheduleReminders(); refresh++ } }, enabled = sync !is SyncStatus.Running)

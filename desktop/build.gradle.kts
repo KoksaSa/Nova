@@ -29,14 +29,29 @@ val versionResourceDir = layout.buildDirectory.dir("generated/version-resources"
 val writeVersionResource = tasks.register("writeVersionResource") {
     description = "Записывает версию приложения в ресурсы (ai/nova/desktop/version.properties)"
     val out = File(versionResourceDir, "ai/nova/desktop/version.properties")
+    val supabaseOut = File(versionResourceDir, "ai/nova/desktop/supabase.properties")
     inputs.property("version", appVersion)
+    inputs.property("supabaseUrl", supabaseUrl)
+    inputs.property("supabaseKey", supabaseAnonKey)
     outputs.file(out)
+    outputs.file(supabaseOut)
     doLast {
         out.parentFile.mkdirs()
         // Только латиница и цифры: файл читается как ISO-8859-1.
         out.writeText("version=$appVersion\n")
+        supabaseOut.writeText("url=$supabaseUrl\nkey=$supabaseAnonKey\n")
     }
 }
+
+/**
+ * Адрес и публичный ключ Supabase — те же, что у Android-клиента: по умолчанию из gradle.properties,
+ * переопределяются переменными окружения SUPABASE_URL / SUPABASE_ANON_KEY (CI) или -P.
+ */
+fun property(name: String): String =
+    (System.getenv(name) ?: providers.gradleProperty(name).orNull ?: "").trim()
+
+val supabaseUrl: String = property("SUPABASE_URL").ifEmpty { property("nova.supabaseUrl") }
+val supabaseAnonKey: String = property("SUPABASE_ANON_KEY").ifEmpty { property("nova.supabaseKey") }
 
 sourceSets.named("main") { resources.srcDir(files(versionResourceDir).builtBy(writeVersionResource)) }
 
