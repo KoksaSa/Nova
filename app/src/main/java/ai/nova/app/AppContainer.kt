@@ -91,15 +91,71 @@ class AppContainer(private val context: Context) {
     )
 
     /**
+     * Ключ шифрования данных аккаунта: в базе только шифротекст, ключ живёт на устройствах.
+     * На Android он дополнительно зашифрован ключом из Android Keystore.
+     */
+    val dataKeys = ai.nova.core.crypto.DataKeyStore(
+        cache = object : ai.nova.core.crypto.DataKeyStore.KeyCache {
+            override fun get(accountId: String): ByteArray? = secrets.get(KeystoreSecretStore.dataKey(accountId))
+                ?.let { runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull() }
+
+            override fun put(accountId: String, key: ByteArray?) =
+                secrets.put(KeystoreSecretStore.dataKey(accountId), key?.let { java.util.Base64.getEncoder().encodeToString(it) })
+        },
+        keys = { ai.nova.core.crypto.AccountKeyStore(http, supabaseConfig()) { force -> auth.accessToken(force) } },
+    )
+
+    /** Пароль нужен только чтобы развернуть ключ: на устройстве он не сохраняется. */
+    suspend fun unlockEncryption(password: String): Boolean {
+        val id = auth.userId ?: return false
+        // Сначала убеждаемся, что пароль верный: ключ заворачивается в него, и опечатка
+        // сделала бы облачную копию нечитаемой на других устройствах.
+        if (!auth.verifyPassword(password)) return false
+        val created = runCatching { dataKeys.unlock(id, password) }.getOrNull() ?: return false
+        // Ключ появился впервые: старые записи в базе лежат открытым текстом — отправляем их заново.
+        if (created) runCatching { store.markAllDirty() }
+        return true
+    }
+
+    /** Подхватить ключ, сохранённый на этом телефоне, — вход без пароля после перезапуска. */
+    fun restoreEncryption() {
+        auth.userId?.let { dataKeys.restore(it) }
+    }
+
+    /**
      * Подтвердить код компьютера, показанный на экране Windows: телефон уже вошёл в аккаунт
      * и выдаёт компьютеру одноразовый вход. Свои токены телефон никуда не передаёт.
+     *
+     * Если в QR есть секрет компьютера, телефон передаёт ему и ключ шифрования —
+     * иначе компьютер попросит пароль. Сервер видит только шифротекст ключа.
      */
-    suspend fun linkComputer(code: String) {
+    suspend fun linkComputer(scanned: String) {
+        val parsed = ai.nova.core.auth.DeviceLinkCodes.parseQr(scanned)
+            ?: throw ai.nova.core.auth.AuthException.Server("Это не код Нова")
+        val (code, pairingSecret) = parsed
         val token = auth.accessToken() ?: throw ai.nova.core.auth.AuthException.SessionExpired()
         val client = supabaseConfig().takeIf { it.isConfigured }
             ?.let { ai.nova.core.auth.DeviceLinkClient(http, it) }
             ?: throw ai.nova.core.auth.AuthException.NotConfigured()
-        client.confirm(code, token)
+        val keyBlob = pairingSecret?.let { secret ->
+            dataKeys.key()?.let { key ->
+                ai.nova.core.crypto.AccountCrypto.encrypt(key, ai.nova.core.crypto.AccountCrypto.pairingKey(secret))
+            }
+        }
+        client.confirm(code, token, keyBlob)
+    }
+
+    /** Отключить синхронизацию на этом устройстве; записи остаются и работают локально. */
+    suspend fun disconnectSync() {
+        syncScheduler.cancelAll()
+        auth.signOut()
+    }
+
+    /** Удалить данные аккаунта из облака (локальные записи остаются) и выйти. */
+    suspend fun deleteCloudData(): Result<Unit> = runCatching {
+        val id = auth.userId ?: error("Нет входа в аккаунт")
+        ai.nova.core.remote.CloudWipe(http, supabaseConfig()) { force -> auth.accessToken(force) }.wipe(id)
+        disconnectSync()
     }
 
     /** Резервная копия в зашифрованный файл и восстановление из него. */
@@ -112,7 +168,10 @@ class AppContainer(private val context: Context) {
         local = store,
         remote = object : ai.nova.core.remote.RemoteDataSource {
             // Конфигурация может меняться в настройках — создаём клиент на каждый вызов.
-            private fun remote() = PostgrestRemote(http, supabaseConfig()) { force -> auth.accessToken(force) }
+            // Строки уходят в базу зашифрованными: без ключа синхронизация не отправляет ничего.
+            private fun remote() = ai.nova.core.crypto.EncryptedRemote(
+                PostgrestRemote(http, supabaseConfig()) { force -> auth.accessToken(force) },
+            ) { dataKeys.key() }
             override suspend fun upsert(table: String, rows: List<kotlinx.serialization.json.JsonObject>) = remote().upsert(table, rows)
             override suspend fun fetchChanges(table: String, since: java.time.Instant?, afterId: String?, limit: Int) = remote().fetchChanges(table, since, afterId, limit)
             override suspend fun fetchSingle(table: String) = remote().fetchSingle(table)
@@ -563,6 +622,8 @@ class AppContainer(private val context: Context) {
         warmStoreAsync()
         appScope.launch {
             auth.restore()
+            // Ключ шифрования с прошлого запуска: без него синхронизация не смогла бы расшифровать строки.
+            auth.userId?.let { dataKeys.restore(it) }
             if (settings.current().localOnly && auth.state.value !is AuthState.SignedIn) auth.useLocalOnly()
             ready.complete(Unit)
             _started.value = true
@@ -658,6 +719,8 @@ class AppContainer(private val context: Context) {
     }
 
     fun onSignedIn() {
+        // Ключ с прошлого входа на этом телефоне: синхронизация сможет расшифровать данные сразу.
+        auth.userId?.let { dataKeys.restore(it) }
         syncScheduler.schedulePeriodic()
         syncScheduler.requestSoon(0)
     }

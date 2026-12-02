@@ -45,13 +45,23 @@ class DeviceLinkTest {
         assertEquals(hash, DeviceLinkCodes.hash(secret), "хеш должен быть стабильным")
     }
 
-    @Test fun qrCarriesOnlyTheCode() {
+    /**
+     * QR — это одноразовый пропуск компьютера: в нём код и секрет, которым телефон заворачивает
+     * ключ шифрования. Экран показывается только владельцу, а код живёт пять минут.
+     */
+    @Test fun qrCarriesCodeAndPairingSecret() {
         val pairing = DevicePairing("ABCDEFGH", "s3cret", java.time.Instant.now().plusSeconds(300))
         val qr = QrCodes.encode(pairing.qrText)
         val decoded = cameraSees(qr)
         assertEquals(pairing.qrText, decoded)
-        assertTrue(pairing.secret !in decoded.orEmpty(), "секрет не должен попадать в QR")
-        assertEquals("ABCDEFGH", DeviceLinkCodes.normalize(decoded!!))
+        assertEquals("ABCDEFGH" to "s3cret", DeviceLinkCodes.parseQr(decoded!!))
+        assertEquals("ABCDEFGH", DeviceLinkCodes.normalize(decoded))
+    }
+
+    /** Код, набранный руками, работает без секрета — ключ тогда вводят паролем. */
+    @Test fun manualCodeHasNoSecret() {
+        assertEquals("ABCDEFGH" to null, DeviceLinkCodes.parseQr("ABCDEFGH"))
+        assertEquals("ABCDEFGH" to null, DeviceLinkCodes.parseQr("nova://link/abcd-efgh"))
     }
 
     /** Кадр камеры: модули увеличены и окружены белым полем — так QR выглядит на экране. */
@@ -100,8 +110,8 @@ class DeviceLinkTest {
         phase = 1
         val claimed = client.claim(pairing)
         assertNotNull(claimed)
-        assertEquals("tok", claimed.accessToken)
-        assertEquals("uid-1", claimed.userId)
+        assertEquals("tok", claimed.session.accessToken)
+        assertEquals("uid-1", claimed.session.userId)
         assertEquals("/auth/v1/verify", requests.last().url.encodedPath)
         assertTrue((requests.last().body as TextContent).text.contains("th-1"))
     }

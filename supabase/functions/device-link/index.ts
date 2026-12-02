@@ -54,7 +54,7 @@ Deno.serve(async (req) => {
     return error(401, "Войдите в аккаунт Нова на телефоне");
   }
 
-  let body: { code?: unknown };
+  let body: { code?: unknown; keyBlob?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -62,6 +62,12 @@ Deno.serve(async (req) => {
   }
   const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
   if (!/^[2-9A-HJKMNP-Z]{8}$/.test(code)) return error(400, "Некорректный код связки");
+
+  // Ключ шифрования данных, завёрнутый в секрет из QR компьютера. Сервер его не читает —
+  // это шифротекст, ключ есть только у компьютера, который показал QR.
+  const keyBlob = typeof body.keyBlob === "string" && body.keyBlob.length > 0 && body.keyBlob.length <= 4000
+    ? body.keyBlob
+    : null;
 
   // Одноразовый вход для того же пользователя: у компьютера будет своя сессия, а не копия сессии телефона.
   const admin = createClient(url, service, { auth: { persistSession: false, autoRefreshToken: false } });
@@ -75,6 +81,7 @@ Deno.serve(async (req) => {
   const { data: stored, error: storeError } = await asUser.rpc("device_link_confirm", {
     p_code: code,
     p_token_hash: tokenHash,
+    p_key_blob: keyBlob,
   });
   if (storeError) return error(502, "Не удалось подтвердить код: " + storeError.message);
   if (stored !== true) return error(404, "Код не найден или истёк — обновите QR на компьютере");

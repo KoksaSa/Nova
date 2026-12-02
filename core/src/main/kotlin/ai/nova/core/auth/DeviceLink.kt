@@ -33,8 +33,11 @@ import java.util.Base64
  * по нему он и только он сможет забрать выданный телефоном вход.
  */
 data class DevicePairing(val code: String, val secret: String, val expiresAt: Instant, val ttlSeconds: Int = 300) {
-    /** Что зашифровано в QR: телефону нужен только код. */
-    val qrText: String get() = DeviceLinkCodes.qrText(code)
+    /**
+     * Что зашифровано в QR: код и одноразовый секрет. Секрет нужен телефону, чтобы передать
+     * компьютеру ключ шифрования данных: ключ заворачивается в ключ, выведенный из этого секрета.
+     */
+    val qrText: String get() = DeviceLinkCodes.qrText(code, secret)
 }
 
 /** Код и секрет связки: короткий код человек может набрать руками, секрет — только из памяти процесса. */
@@ -44,7 +47,8 @@ object DeviceLinkCodes {
     private const val LENGTH = 8
     private const val PREFIX = "nova://link/"
 
-    fun qrText(code: String) = PREFIX + code
+    fun qrText(code: String, secret: String? = null) =
+        PREFIX + code + if (secret.isNullOrBlank()) "" else "#" + secret
 
     fun newCode(random: SecureRandom = SecureRandom()): String =
         buildString(LENGTH) { repeat(LENGTH) { append(ALPHABET[random.nextInt(ALPHABET.length)]) } }
@@ -59,14 +63,24 @@ object DeviceLinkCodes {
         MessageDigest.getInstance("SHA-256").digest(secret.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     /** Код из QR или из ручного ввода: без пробелов и дефисов, заглавными. null — не похоже на код. */
-    fun normalize(input: String): String? {
-        var s = input.trim().uppercase()
-        val prefix = PREFIX.uppercase()
-        if (s.startsWith(prefix)) s = s.removePrefix(prefix)
-        s = s.filter { it.isLetterOrDigit() }
-        if (s.length != LENGTH) return null
-        if (s.any { it !in ALPHABET }) return null
-        return s
+    fun normalize(input: String): String? = parseQr(input)?.first ?: run {
+        val s = input.trim().uppercase().filter { it.isLetterOrDigit() }
+        s.takeIf { it.length == LENGTH && it.all { ch -> ch in ALPHABET } }
+    }
+
+    /**
+     * Разбирает строку QR: код и, если он есть, одноразовый секрет компьютера.
+     * Без секрета (код набрали руками) связка работает, но ключ шифрования придётся ввести паролем.
+     */
+    fun parseQr(input: String): Pair<String, String?>? {
+        var s = input.trim()
+        if (s.startsWith(PREFIX, ignoreCase = true)) s = s.substring(PREFIX.length)
+        val hash = s.indexOf('#')
+        val codePart = if (hash >= 0) s.substring(0, hash) else s
+        val secret = if (hash >= 0) s.substring(hash + 1).trim().takeIf { it.isNotEmpty() } else null
+        val code = codePart.uppercase().filter { it.isLetterOrDigit() }
+        if (code.length != LENGTH || code.any { it !in ALPHABET }) return null
+        return code to secret
     }
 
     /** Код для человека: ABCD-EFGH. */
@@ -105,8 +119,8 @@ class DeviceLinkClient(private val http: HttpClient, private val config: Supabas
         return DevicePairing(code, secret, Instant.now().plusSeconds(ttl.toLong()), ttl)
     }
 
-    /** Забрать выданный телефоном вход. null — телефон ещё не подтвердил код. */
-    suspend fun claim(pairing: DevicePairing): AuthSession? {
+    /** Забрать выданный телефоном вход и ключ шифрования. null — телефон ещё не подтвердил код. */
+    suspend fun claim(pairing: DevicePairing): Claimed? {
         val json = rpc(
             "device_link_claim",
             buildJsonObject {
@@ -117,18 +131,29 @@ class DeviceLinkClient(private val http: HttpClient, private val config: Supabas
         )
         val row = (json as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
         val tokenHash = row["token_hash"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
-        return verify(tokenHash)
+        return Claimed(verify(tokenHash), row["key_blob"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() })
     }
 
-    /** Телефон подтверждает код компьютера. [accessToken] — сессия телефона. */
-    suspend fun confirm(code: String, accessToken: String) {
+    /** Что телефон выдал компьютеру: своя сессия и (если телефон смог) завёрнутый ключ данных. */
+    data class Claimed(val session: AuthSession, val keyBlob: String?)
+
+    /**
+     * Телефон подтверждает код компьютера. [accessToken] — сессия телефона,
+     * [keyBlob] — ключ шифрования данных, завёрнутый в секрет из QR (см. [DevicePairing.qrText]).
+     */
+    suspend fun confirm(code: String, accessToken: String, keyBlob: String? = null) {
         if (!config.isConfigured) throw AuthException.NotConfigured()
         val response = try {
             http.post("${config.url}/functions/v1/device-link") {
                 header("apikey", config.anonKey)
                 header("Authorization", "Bearer $accessToken")
                 contentType(ContentType.Application.Json)
-                setBody(buildJsonObject { put("code", code) }.toString())
+                setBody(
+                    buildJsonObject {
+                        put("code", code)
+                        if (!keyBlob.isNullOrBlank()) put("keyBlob", keyBlob)
+                    }.toString(),
+                )
             }
         } catch (e: CancellationException) {
             throw e

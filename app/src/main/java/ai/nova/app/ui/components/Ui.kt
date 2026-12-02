@@ -603,6 +603,39 @@ fun ConfirmDialog(title: String, text: String, confirm: String, onConfirm: () ->
     )
 }
 
+/** Диалог с одним полем: пароль, имя, число — без перехода на отдельный экран. */
+@Composable
+fun PromptDialog(
+    title: String,
+    text: String?,
+    value: String,
+    onChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    confirm: String = "Готово",
+    error: String? = null,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(NovaSpace.m)) {
+                text?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                NovaField(
+                    value = value, onChange = onChange, label = title,
+                    keyboardType = keyboardType, visualTransformation = visualTransformation,
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        shape = RoundedCornerShape(NovaRadius.sheet),
+        confirmButton = { TextButton(onClick = onConfirm) { Text(confirm) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
 /** Свёрнутый блок «Дополнительно»: редкие настройки не мешают обычному человеку. */
 @Composable
 fun MoreToggle(expanded: Boolean, onToggle: () -> Unit, title: String = "Дополнительно") {

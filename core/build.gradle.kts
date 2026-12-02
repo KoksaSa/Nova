@@ -29,6 +29,13 @@ sqldelight {
     }
 }
 
+// Живой тест шифрования ходит в сеть: на машинах с корпоративным прокси, который подменяет
+// сертификаты, нужен системный набор — передаём тестовой JVM то же хранилище, что у Gradle.
+tasks.withType<Test>().configureEach {
+    System.getProperty("javax.net.ssl.trustStoreType")?.let { systemProperty("javax.net.ssl.trustStoreType", it) }
+    System.getProperty("javax.net.ssl.trustStore")?.let { systemProperty("javax.net.ssl.trustStore", it) }
+}
+
 dependencies {
     api(libs.kotlinx.coroutines.core)
     api(libs.kotlinx.serialization.json)
@@ -41,6 +48,8 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.ktor.client.mock)
+    // Живой тест шифрования (по умолчанию пропускается): нужен настоящий HTTP-клиент.
+    testImplementation(libs.ktor.client.java)
     testImplementation(libs.sqldelight.sqlite.driver)
 }
 

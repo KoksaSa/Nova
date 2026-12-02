@@ -479,7 +479,12 @@ class ActionExecutor(
                 if (action.query.isNullOrBlank()) {
                     // Вещи и долги — не «о вас»: про них спрашивают отдельно («где паспорт», «кто мне должен»).
                     val items = memories.all().filter { it.category != ai.nova.core.personal.ThingsBook.CATEGORY && it.category != ai.nova.core.personal.DebtBook.CATEGORY }
-                        .take(10).map { it.content }
+                        // Старые версии писали факты служебным JSON — вслух такое читать нельзя.
+                        .map { ai.nova.core.shopping.ShoppingFact.readable(it.content) }
+                        .filter { it.isNotBlank() }
+                        // Один и тот же факт мог сохраниться несколько раз: читаем его один раз.
+                        .distinct()
+                        .take(10)
                     query(if (items.isEmpty()) "Пока ничего не помню о вас. Скажите, например: «запомни, что я люблю зелёный чай»." else "Вот что я помню:\n" + items.joinToString("\n") { "• $it" })
                 } else {
                     val hits = search.search(action.query, setOf(RecordType.MEMORY), limit = 3, minScore = 0.3)

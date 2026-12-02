@@ -210,6 +210,23 @@ class AuthManager(
         (clientProvider() ?: throw AuthException.NotConfigured()).resetPassword(email)
     }
 
+    /**
+     * Тот ли это пароль. Проверка нужна перед ключом шифрования: ключ заворачивается в пароль,
+     * и опечатка при создании сделала бы облачную копию нечитаемой. Текущая сессия не меняется.
+     */
+    suspend fun verifyPassword(password: String): Boolean {
+        val client = clientProvider() ?: return false
+        val email = session?.email ?: return false
+        return try {
+            client.signIn(email, password)
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     suspend fun signOut() {
         // Под той же блокировкой, что и обновление токена: иначе идущий refresh сохранил бы сессию обратно после выхода.
         val current = mutex.withLock { session.also { setSession(null) } }

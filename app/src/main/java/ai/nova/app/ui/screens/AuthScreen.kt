@@ -14,7 +14,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment.Companion.CenterVertically
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -49,6 +54,8 @@ fun AuthScreen(c: AppContainer, onClose: (() -> Unit)?, onDone: () -> Unit) {
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var register by rememberSaveable { mutableStateOf(false) }
+    // Без согласия с обработкой данных регистрация недоступна: это требование, а не формальность.
+    var consent by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -86,29 +93,63 @@ fun AuthScreen(c: AppContainer, onClose: (() -> Unit)?, onDone: () -> Unit) {
         NovaField(email, { email = it.trim() }, "Email", keyboardType = KeyboardType.Email, enabled = configured)
         NovaField(password, { password = it }, "Пароль", keyboardType = KeyboardType.Password, enabled = configured,
             visualTransformation = PasswordVisualTransformation(), supporting = if (register) "Минимум 8 символов" else null)
+        // Предупреждение до входа: пользователь должен знать, что записи уедут в базу.
+        if (configured) {
+            Text(
+                "С аккаунтом записи синхронизируются через базу на сервере. Данные шифруются на устройстве: " +
+                    "в базе лежит только шифротекст, прочитать его без вашего пароля нельзя. Без аккаунта всё остаётся на телефоне.",
+                textAlign = TextAlign.Center, style = bodySecondaryStyle(),
+            )
+        }
         message?.let { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium) }
         PrimaryButton(
             if (busy) "Подождите…" else if (register) "Зарегистрироваться" else "Войти",
             {
                 submit {
-                    if (register) {
-                        when (val r = c.auth.signUp(email, password)) {
-                            is SignUpResult.SignedIn -> { c.settings.setLocalOnly(false); c.onSignedIn(); onDone() }
-                            is SignUpResult.ConfirmationRequired -> { message = "Мы отправили письмо на ${r.email}. Подтвердите адрес и войдите."; register = false }
-                        }
-                    } else {
-                        c.auth.signIn(email, password)
+                    // Ключ шифрования создаётся первым устройством и разворачивается тем же паролем на остальных.
+                    suspend fun enter(unlock: Boolean = true) {
                         c.settings.setLocalOnly(false)
+                        if (unlock && !c.unlockEncryption(password)) {
+                            message = "Вход выполнен, но ключ шифрования не развернулся: пароль не подходит к сохранённой копии. " +
+                                "Смените пароль или удалите данные из облака в «Настройки → Аккаунт»."
+                        }
                         c.onSignedIn()
                         onDone()
                     }
+                    if (register) {
+                        when (val r = c.auth.signUp(email, password)) {
+                            is SignUpResult.SignedIn -> enter()
+                            is SignUpResult.ConfirmationRequired -> {
+                                // Аккаунт создан, но ключ появится после входа: без сессии его не сохранить.
+                                message = "Мы отправили письмо на ${r.email}. Подтвердите адрес и войдите."
+                                register = false
+                            }
+                        }
+                    } else {
+                        c.auth.signIn(email, password)
+                        enter()
+                    }
                 }
             },
-            enabled = configured && !busy && email.contains("@") && password.length >= (if (register) 8 else 1),
+            enabled = configured && !busy && email.contains("@") && password.length >= (if (register) 8 else 1) &&
+                (!register || consent),
             modifier = Modifier.fillMaxWidth(),
         )
         TextButton(enabled = configured, onClick = { register = !register; message = null }) {
             Text(if (register) "Уже есть аккаунт? Войти" else "Нет аккаунта? Зарегистрироваться")
+        }
+        if (register) {
+            Row(
+                Modifier.fillMaxWidth().clickable { consent = !consent },
+                verticalAlignment = CenterVertically,
+            ) {
+                Checkbox(checked = consent, onCheckedChange = { consent = it })
+                Text(
+                    "Согласен с пользовательским соглашением: данные хранятся в базе на сервере в зашифрованном виде, " +
+                        "обрабатываются только для синхронизации между моими устройствами. Я могу в любой момент удалить их из облака.",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
+                )
+            }
         }
         if (!register) {
             TextButton(enabled = configured && email.contains("@") && !busy, onClick = {

@@ -65,6 +65,39 @@ internal fun AccountSection(c: DesktopContainer) {
                     )
                 }
                 Panel {
+                    SectionLabel("Шифрование")
+                    if (c.dataKeys.unlocked) {
+                        Text(
+                            "Записи зашифрованы на устройствах: в базе лежит только шифротекст, ключ есть только у вас.",
+                            style = MaterialTheme.typography.bodySmall.copy(color = palette.muted),
+                        )
+                    } else {
+                        // Ключ не пришёл со связкой (QR без секрета) — пароль аккаунта развернёт его.
+                        Text(
+                            "Ключ шифрования на этом компьютере ещё не развёрнут. Введите пароль аккаунта — он нужен только для ключа и на сервер не отправляется.",
+                            style = MaterialTheme.typography.bodySmall.copy(color = palette.muted),
+                        )
+                        var password by remember { mutableStateOf("") }
+                        var keyError by remember { mutableStateOf<String?>(null) }
+                        Field(password, { password = it }, "Пароль аккаунта", secret = true, modifier = Modifier.padding(top = 10.dp))
+                        keyError?.let {
+                            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                        }
+                        AccentButton("Развернуть ключ", {
+                            scope.launch {
+                                if (c.unlockEncryption(password)) {
+                                    password = ""
+                                    keyError = null
+                                    // Данные стали читаемыми — сразу подтягиваем записи с телефона.
+                                    c.syncNow()
+                                } else {
+                                    keyError = "Пароль не подошёл к сохранённой копии ключа."
+                                }
+                            }
+                        }, modifier = Modifier.padding(top = 10.dp))
+                    }
+                }
+                Panel {
                     SectionLabel("Синхронизация")
                     Text(syncText(sync), style = MaterialTheme.typography.bodyMedium)
                     Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

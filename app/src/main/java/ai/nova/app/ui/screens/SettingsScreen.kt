@@ -1,6 +1,8 @@
 package ai.nova.app.ui.screens
 
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
@@ -111,6 +113,7 @@ import ai.nova.app.ui.components.NovaScreen
 import ai.nova.app.ui.components.MoreToggle
 import ai.nova.app.ui.components.Pills
 import ai.nova.app.ui.components.PrimaryButton
+import ai.nova.app.ui.components.PromptDialog
 import ai.nova.app.ui.components.RowItem
 import ai.nova.app.ui.components.SecondaryButton
 import ai.nova.app.ui.components.SectionLabel
@@ -505,6 +508,14 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
     var outError by remember { mutableStateOf<String?>(null) }
     var advancedServer by rememberSaveable { mutableStateOf(false) }
     var scanner by remember { mutableStateOf(false) }
+    var keyTick by remember { mutableIntStateOf(0) }
+    var keyPrompt by remember { mutableStateOf(false) }
+    var keyPassword by remember { mutableStateOf("") }
+    var keyError by remember { mutableStateOf<String?>(null) }
+    var confirmDisconnect by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var wipeBusy by remember { mutableStateOf(false) }
+    var wipeMessage by remember { mutableStateOf<String?>(null) }
     if (scanner) {
         QrLinkScreen(c, onClose = { scanner = false }, onDone = { refresh++ })
         return
@@ -513,8 +524,17 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
         item(key = "account") {
             when (val a = auth) {
                 is AuthState.SignedIn -> {
+                    // Состояние ключа читается в композиции: после ввода пароля экран должен обновиться.
+                    val unlocked = remember(keyTick) { c.dataKeys.unlocked }
                     Group(Modifier.padding(top = 4.dp)) {
                         ValueItem("Аккаунт", a.email)
+                        GroupDivider()
+                        // Куда именно уходят записи: адрес сервера без протокола, чтобы был понятен владелец базы.
+                        ValueItem("Синхронизация с", c.supabaseConfig().url.removePrefix("https://").removeSuffix("/"))
+                        GroupDivider()
+                        ValueItem("Ключ шифрования", if (unlocked) "на этом устройстве ✓" else "нужен пароль", onClick = {
+                            if (!unlocked) { keyPrompt = true; keyError = null }
+                        })
                         GroupDivider()
                         ValueItem("Не отправлено", "$pending")
                         GroupDivider()
@@ -525,12 +545,16 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
                                 DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(it)
                             }.orEmpty() + if (st.report.ok) " ✓" else " — ${st.report.error}"
                         }
-                        ValueItem("Синхронизация", status)
+                        ValueItem("Последний обмен", status)
+                    }
+                    if (!unlocked) {
+                        Hint("Записи в базе зашифрованы ключом, которого нет на сервере. Введите пароль аккаунта, чтобы развернуть ключ на этом устройстве.")
+                        PrimaryButton("Ввести пароль", { keyPrompt = true; keyError = null }, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth())
                     }
                     Group(Modifier.padding(top = 12.dp)) {
                         RowItem(
                             title = "Подключить компьютер",
-                            subtitle = "Вход на Windows по QR-коду — без пароля",
+                            subtitle = "Вход на Windows по QR-коду — без пароля и без ключа",
                             icon = Icons.Rounded.QrCode2,
                             onClick = { scanner = true },
                         )
@@ -539,6 +563,23 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
                         PrimaryButton("Синхронизировать", { scope.launch { c.syncEngine.sync(); c.rescheduleReminders(); refresh++ } }, enabled = sync !is SyncStatus.Running)
                         SecondaryButton("Выйти", { confirmOut = true })
                     }
+                    SectionLabel("Управление синхронизацией")
+                    Group {
+                        RowItem(
+                            title = "Отключить синхронизацию",
+                            subtitle = "Записи останутся на телефоне, обмен с облаком прекратится",
+                            icon = Icons.Rounded.CloudOff,
+                            onClick = { confirmDisconnect = true },
+                        )
+                        GroupDivider(inset = 66.dp)
+                        RowItem(
+                            title = "Удалить данные из облака",
+                            subtitle = "Записи этого аккаунта исчезнут с сервера, на телефоне останутся",
+                            icon = Icons.Rounded.DeleteOutline,
+                            onClick = { confirmDelete = true },
+                        )
+                    }
+                    Hint("Нова не может прочитать ваши записи: ключ хранится только на ваших устройствах. Если пароль утерян и ключа нет ни на одном устройстве, расшифровать облачную копию невозможно — локальные записи на телефоне при этом целы.")
                 }
                 else -> {
                     Hint("Сейчас данные хранятся только на этом устройстве. Войдите, чтобы они синхронизировались между телефонами и сохранялись в облаке.")
@@ -552,6 +593,64 @@ private fun AccountPage(c: AppContainer, onBack: () -> Unit, onOpenAuth: () -> U
             SectionLabel("Сервер")
             ServerConfig(c)
         }
+    }
+    if (keyPrompt) {
+        PromptDialog(
+            title = "Пароль аккаунта",
+            text = "Пароль нужен только чтобы развернуть ключ шифрования. На сервер он не отправляется.",
+            value = keyPassword,
+            onChange = { keyPassword = it },
+            error = keyError,
+            keyboardType = KeyboardType.Password,
+            visualTransformation = PasswordVisualTransformation(),
+            onConfirm = {
+                scope.launch {
+                    val ok = c.unlockEncryption(keyPassword)
+                    if (ok) { keyPassword = ""; keyPrompt = false; keyError = null; keyTick++ }
+                    else keyError = "Пароль не подошёл к сохранённой копии"
+                }
+            },
+            onDismiss = { keyPrompt = false; keyPassword = ""; keyError = null },
+        )
+    }
+    if (confirmDisconnect) {
+        ConfirmDialog(
+            title = "Отключить синхронизацию?",
+            text = "Нова выйдет из аккаунта на этом телефоне. Все записи останутся и продолжат работать без облака. Подключить аккаунт снова можно в любой момент.",
+            confirm = "Отключить",
+            onConfirm = {
+                confirmDisconnect = false
+                scope.launch {
+                    c.disconnectSync()
+                    onBack()
+                }
+            },
+            onDismiss = { confirmDisconnect = false },
+        )
+    }
+    if (confirmDelete) {
+        ConfirmDialog(
+            title = "Удалить данные из облака?",
+            text = wipeMessage ?: "Записи этого аккаунта будут удалены с сервера, а также ключ шифрования. На этом телефоне всё останется. Действие необратимо.",
+            confirm = if (wipeBusy) "Удаляю…" else "Удалить",
+            onConfirm = {
+                if (wipeBusy) return@ConfirmDialog
+                wipeBusy = true
+                scope.launch {
+                    val result = c.deleteCloudData()
+                    wipeBusy = false
+                    if (result.isSuccess) {
+                        confirmDelete = false
+                        wipeMessage = null
+                        onBack()
+                    } else {
+                        wipeMessage = "Не удалось удалить: ${result.exceptionOrNull()?.message ?: "нет связи"}. Проверьте интернет и попробуйте ещё раз."
+                        confirmDelete = true
+                    }
+                }
+            },
+            onDismiss = { if (!wipeBusy) { confirmDelete = false; wipeMessage = null } },
+        )
     }
     if (confirmOut) {
         ConfirmDialog(
@@ -599,6 +698,14 @@ fun ServerConfig(c: AppContainer) {
             }
         }
     }
+    Hint(
+        "Своя база — если не хотите пользоваться общим сервером.\n" +
+            "1. Создайте проект на supabase.com (бесплатного тарифа достаточно).\n" +
+            "2. В разделе SQL Editor по очереди выполните файлы из папки supabase/migrations — они создают таблицы и правила доступа.\n" +
+            "3. Скопируйте Project URL и publishable (anon) key из Settings → API.\n" +
+            "4. Вставьте их выше и нажмите «Применить».\n" +
+            "5. Войдите в аккаунт заново — ключ шифрования создастся уже для новой базы, старые записи останутся на телефоне.",
+    )
 }
 
 // ------------------------------------------------------------------ Разрешения

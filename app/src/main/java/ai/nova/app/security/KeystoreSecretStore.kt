@@ -121,5 +121,7 @@ class KeystoreSecretStore(context: Context) {
         const val SUPABASE_ANON_OVERRIDE = "supabase_anon_key_override"
         /** Код доступа к веб-приложению Google Таблицы: без него скрипт не примет записи. */
         const val SHEETS_TOKEN = "sheets_token"
+        /** Ключ шифрования данных аккаунта: в базе лежит только шифротекст, ключ — здесь. */
+        fun dataKey(accountId: String) = "data_key_$accountId"
     }
 }

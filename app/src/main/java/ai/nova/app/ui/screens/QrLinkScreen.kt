@@ -80,8 +80,8 @@ fun QrLinkScreen(c: AppContainer, onClose: () -> Unit, onDone: () -> Unit) {
 
     fun link(raw: String) {
         if (busy || done) return
-        val code = DeviceLinkCodes.normalize(raw)
-        if (code == null) {
+        val parsed = DeviceLinkCodes.parseQr(raw)
+        if (parsed == null) {
             message = "Это не код Нова. Откройте на компьютере «Настройки → Аккаунт» и отсканируйте код оттуда."
             return
         }
@@ -89,7 +89,8 @@ fun QrLinkScreen(c: AppContainer, onClose: () -> Unit, onDone: () -> Unit) {
         message = null
         scope.launch {
             try {
-                c.linkComputer(code)
+                // Строка из QR целиком: кроме кода в ней секрет компьютера, им закрывается ключ шифрования.
+                c.linkComputer(raw)
                 done = true
                 message = null
                 onDone()

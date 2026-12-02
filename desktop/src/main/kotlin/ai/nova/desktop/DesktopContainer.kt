@@ -291,13 +291,43 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
 
     private val deviceLink: DeviceLinkClient? = supabase.takeIf { it.isConfigured }?.let { DeviceLinkClient(http, it) }
 
+    /**
+     * Ключ шифрования данных: в базе только шифротекст. На Windows ключ лежит в защищённом
+     * хранилище пользователя (DPAPI), поэтому после первого входа пароль не спрашивается.
+     */
+    val dataKeys = ai.nova.core.crypto.DataKeyStore(
+        cache = object : ai.nova.core.crypto.DataKeyStore.KeyCache {
+            override fun get(accountId: String): ByteArray? = secrets.get("data_key_$accountId")
+                ?.let { runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull() }
+
+            override fun put(accountId: String, key: ByteArray?) {
+                secrets.put("data_key_$accountId", key?.let { java.util.Base64.getEncoder().encodeToString(it) })
+            }
+        },
+        keys = { ai.nova.core.crypto.AccountKeyStore(http, supabase) { force -> auth.accessToken(force) } },
+    )
+
+    /** Развернуть ключ паролем аккаунта (новый компьютер или после «удалить из облака»). */
+    suspend fun unlockEncryption(password: String): Boolean {
+        val id = auth.userId ?: return false
+        // Сначала убеждаемся, что пароль верный: ключ заворачивается в него, и опечатка
+        // сделала бы облачную копию нечитаемой на других устройствах.
+        if (!auth.verifyPassword(password)) return false
+        val created = runCatching { dataKeys.unlock(id, password) }.getOrNull() ?: return false
+        // Ключ появился впервые: старые записи в базе лежат открытым текстом — отправляем их заново.
+        if (created) runCatching { store.markAllDirty() }
+        return true
+    }
+
     private val profile = DesktopProfile(settings)
 
     val syncEngine = SyncEngine(
         local = store,
         remote = object : RemoteDataSource {
             // Сессия может обновиться между вызовами — клиент создаётся на каждый запрос.
-            private fun remote() = PostgrestRemote(http, supabase) { force -> auth.accessToken(force) }
+            private fun remote() = ai.nova.core.crypto.EncryptedRemote(
+                PostgrestRemote(http, supabase) { force -> auth.accessToken(force) },
+            ) { dataKeys.key() }
             override suspend fun upsert(table: String, rows: List<kotlinx.serialization.json.JsonObject>) = remote().upsert(table, rows)
             override suspend fun fetchChanges(table: String, since: java.time.Instant?, afterId: String?, limit: Int) =
                 remote().fetchChanges(table, since, afterId, limit)
@@ -310,7 +340,13 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
     val syncStatus: StateFlow<SyncStatus> get() = syncEngine.status
 
     /** Связка с телефоном по QR: код на экране, подтверждение на телефоне. */
-    val pairing = DevicePairingController({ deviceLink }, auth, scope) { syncNow() }
+    val pairing = DevicePairingController(
+        client = { deviceLink },
+        auth = auth,
+        scope = scope,
+        onKey = { key -> auth.userId?.let { dataKeys.adopt(it, key) } },
+        onLinked = { syncNow() },
+    )
 
     /** Синхронизировать вручную (кнопка в «Аккаунте») или сразу после связки. */
     suspend fun syncNow() {
@@ -337,7 +373,10 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         // Аккаунт и обмен с телефоном: восстанавливаем сессию и сразу подтягиваем изменения.
         scope.launch {
             auth.restore()
-            if (auth.state.value is AuthState.SignedIn) syncNow()
+            if (auth.state.value is AuthState.SignedIn) {
+                auth.userId?.let { dataKeys.restore(it) }
+                syncNow()
+            }
         }
         // Пока приложение открыто, раз в десять минут забираем изменения с телефона.
         scope.launch {

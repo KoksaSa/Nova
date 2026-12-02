@@ -63,4 +63,16 @@ class LocalStore(
 
     /** Есть ли неотправленные изменения. */
     suspend fun pendingChanges(): Int = syncTables.sumOf { it.dirtyRows().size }
+
+    /**
+     * Пометить все строки к отправке. Нужно один раз после включения шифрования:
+     * записи, попавшие в базу до него, лежат там открытым текстом, и их надо перезаписать.
+     */
+    suspend fun markAllDirty() = withContext(dispatcher) {
+        syncTables.forEach { table ->
+            table.allRows().forEach { row ->
+                table.write(row.payload, dirty = true, syncedUpdatedAt = row.syncedUpdatedAt, expectedLocalUpdatedAt = row.updatedAt)
+            }
+        }
+    }
 }

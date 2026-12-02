@@ -3,6 +3,7 @@ package ai.nova.desktop
 import ai.nova.core.auth.AuthException
 import ai.nova.core.auth.AuthManager
 import ai.nova.core.auth.DeviceLinkClient
+import ai.nova.core.crypto.AccountCrypto
 import ai.nova.core.auth.DevicePairing
 import ai.nova.core.util.Logger
 import kotlinx.coroutines.CancellationException
@@ -28,6 +29,8 @@ class DevicePairingController(
     private val client: () -> DeviceLinkClient?,
     private val auth: AuthManager,
     private val scope: CoroutineScope,
+    /** Ключ шифрования, который телефон передал вместе со связкой. */
+    private val onKey: (ByteArray) -> Unit,
     private val onLinked: suspend () -> Unit,
 ) {
     sealed interface State {
@@ -74,7 +77,7 @@ class DevicePairingController(
             _state.value = State.Waiting(pairing, expiresAt)
             while (Instant.now().isBefore(expiresAt)) {
                 delay(POLL_MS)
-                val session = try {
+                val claimed = try {
                     link.claim(pairing)
                 } catch (e: CancellationException) {
                     throw e
@@ -88,10 +91,15 @@ class DevicePairingController(
                     }
                     null
                 }
-                if (session != null) {
-                    auth.adopt(session)
-                    _state.value = State.Linked(session.email)
-                    Logger.i(TAG, "Компьютер подключён к аккаунту ${session.email}")
+                if (claimed != null) {
+                    auth.adopt(claimed.session)
+                    // Ключ приходит завёрнутым в секрет этого QR: сервер его не читал.
+                    claimed.keyBlob?.let { blob ->
+                        runCatching { onKey(AccountCrypto.decrypt(blob, AccountCrypto.pairingKey(pairing.secret))) }
+                            .onFailure { Logger.w(TAG, "Ключ шифрования из связки не развернулся — понадобится пароль", it) }
+                    }
+                    _state.value = State.Linked(claimed.session.email)
+                    Logger.i(TAG, "Компьютер подключён к аккаунту ${claimed.session.email}")
                     // Синхронизация идёт отдельной задачей: экран «Аккаунт» тут же перерисовывается
                     // на «вошли», вызывается cancel(), и синхронизация в этой корутине была бы отменена.
                     scope.launch {

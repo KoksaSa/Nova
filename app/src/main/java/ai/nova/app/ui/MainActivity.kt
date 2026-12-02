@@ -149,6 +149,8 @@ class MainActivity : ComponentActivity() {
                         // Звенит будильник или таймер — «Стоп» всегда под рукой, без шторки уведомлений.
                         ai.nova.app.ui.components.RingOverlay(container)
                         ai.nova.app.ui.onboarding.FirstRunOnboarding(container)
+                        // Аккаунт есть, а ключ шифрования ещё не развёрнут — один раз спрашиваем пароль.
+                        ai.nova.app.ui.components.UnlockKeyPrompt(container)
                         ai.nova.app.ui.components.WhatsNewAutoShow()
                     }
                 }
