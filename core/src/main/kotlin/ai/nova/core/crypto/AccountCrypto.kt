@@ -1,6 +1,7 @@
 package ai.nova.core.crypto
 
 import ai.nova.core.remote.RemoteDataSource
+import ai.nova.core.util.Logger
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -114,20 +115,38 @@ class EncryptedRemote(
     /** Без ключа отправлять нельзя: данные ушли бы открытым текстом. */
     class Locked : Exception("Нужен пароль, чтобы расшифровать данные аккаунта.")
 
+    /**
+     * Сколько строк не удалось прочитать в последней странице: они зашифрованы другим ключом
+     * (например, остались от потерянной копии ключа). Такие строки пропускаем, а не сливаем
+     * с локальными — иначе пустая оболочка затёрла бы данные на этом устройстве.
+     */
+    @Volatile
+    var skipped: Int = 0
+        private set
+
     override suspend fun upsert(table: String, rows: List<JsonObject>) {
         val k = key() ?: throw Locked()
         inner.upsert(table, rows.map { encryptRow(it, k) })
     }
 
-    override suspend fun fetchChanges(table: String, since: Instant?, afterId: String?, limit: Int): List<JsonObject> =
-        inner.fetchChanges(table, since, afterId, limit).map { decryptRow(it) }
+    override suspend fun fetchChanges(table: String, since: Instant?, afterId: String?, limit: Int): List<JsonObject> {
+        val rows = inner.fetchChanges(table, since, afterId, limit)
+        skipped = 0
+        val readable = rows.mapNotNull { decryptRow(it) }
+        if (skipped > 0) Logger.w(TAG, "$table: пропущено строк с чужим ключом — $skipped")
+        return readable
+    }
 
     override suspend fun fetchSingle(table: String): JsonObject? = inner.fetchSingle(table)?.let { decryptRow(it) }
 
-    private fun decryptRow(row: JsonObject): JsonObject {
+    /** null — строку прочитать нечем: пропускаем её, а не превращаем в пустую запись. */
+    private fun decryptRow(row: JsonObject): JsonObject? {
         val blob = (row["enc"] as? JsonPrimitive)?.contentOrNull ?: return row
         val k = key() ?: throw Locked()
-        val data = runCatching { Rows.parse(AccountCrypto.decrypt(blob, k)) }.getOrElse { emptyMap() }
+        val data = runCatching { Rows.parse(AccountCrypto.decrypt(blob, k)) }.getOrElse {
+            skipped++
+            return null
+        }
         return JsonObject(row.filterKeys { it in META } + data)
     }
 
@@ -141,6 +160,8 @@ class EncryptedRemote(
     }
 
     private companion object {
+        const val TAG = "EncryptedRemote"
+
         /** Поля, которые нужны серверу: доступ, порядок синхронизации и мягкое удаление. */
         val META = setOf("id", "user_id", "created_at", "updated_at", "deleted", "server_updated_at")
     }

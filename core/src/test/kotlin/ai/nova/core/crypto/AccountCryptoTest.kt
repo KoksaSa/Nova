@@ -100,6 +100,26 @@ class AccountCryptoTest {
     }
 
     @Test
+    fun `строки с чужим ключом пропускаются, а не приходят пустыми`() {
+        runBlocking {
+        val key = AccountCrypto.newDataKey()
+        val captor = CapturingRemote()
+        EncryptedRemote(captor) { key }.upsert("notes", listOf(row("id" to "n-1", "title" to "Моя запись")))
+        val mine = captor.sent.single()
+        val captor2 = CapturingRemote()
+        EncryptedRemote(captor2) { AccountCrypto.newDataKey() }.upsert("notes", listOf(row("id" to "n-2", "title" to "Чужая")))
+        val foreign = captor2.sent.single()
+
+        val remote = EncryptedRemote(CapturingRemote().apply { incoming = listOf(foreign, mine) }) { key }
+        val got = remote.fetchChanges("notes", null, null, 10)
+        assertEquals(1, got.size, "нечитаемая строка не должна попасть в синхронизацию")
+        assertEquals("n-1", got.single()["id"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("Моя запись", got.single()["title"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(1, remote.skipped)
+        }
+    }
+
+    @Test
     fun `ключ аккаунта сохраняется на устройстве и восстанавливается при запуске`() {
         val cache = MemoryCache()
         val key = AccountCrypto.newDataKey()
