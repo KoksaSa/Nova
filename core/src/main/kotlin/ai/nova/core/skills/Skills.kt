@@ -466,7 +466,7 @@ class Skills(
             val summary = (newsService)?.details(item)
             SkillOutcome.Say(NewsService.detailsText(item, summary), link = item.link)
         }
-        is SkillCommand.Fact -> fact(cmd.query, cfg)
+        is SkillCommand.Fact -> fact(cmd.query, cfg, ai)
         is SkillCommand.FindArticle -> findArticle(cmd, cfg, ai)
         is SkillCommand.ReadMessages -> readMessages(cmd.from)
         is SkillCommand.ReplyMessage -> replyMessage(cmd)
@@ -638,12 +638,15 @@ class Skills(
 
     // ------------------------------------------------------------------ Справка
 
-    private suspend fun fact(query: String, cfg: AssistantSettings): SkillOutcome? {
+    private suspend fun fact(query: String, cfg: AssistantSettings, ai: SkillAi?): SkillOutcome? {
+        // Когда есть модель, отвечает она: статью из Википедии она получает как факт (см. Research),
+        // а вслух читаем её только без модели. Иначе на «кто такой Хорус» человек слышал
+        // «Хорус — звуковой эффект» — первый абзац статьи, найденной по слову, — а без сети
+        // вместо ответа открывался браузер с поиском.
+        if (ai != null || cfg.useAI) return null
         val wiki = wikiService
         val article = if (wiki != null) orNull { wiki.lookup(query) } else null
         if (article != null) return SkillOutcome.Say(article.extract)
-        // С AI — пусть ответит он; без AI — откроем поиск.
-        if (cfg.useAI) return null
         return SkillOutcome.Run(AssistantPlan("", listOf(AssistantAction.Device(DeviceCommand.WebSearch(query)))))
     }
 

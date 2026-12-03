@@ -1345,8 +1345,9 @@ class AssistantEngine(
         }
         REPEAT_TOPIC.find(n)?.let { m -> repeatAbout(m.groupValues[1].trim().trimEnd('.', '!', ',', '?'), cfg)?.let { return it } }
         skills?.let { sk ->
-            skillReply(sk.more(text, cfg, skillAi), cfg)?.let { return it }
-            skillReply(sk.followUp(text, cfg, skillAi), cfg)?.let { return it }
+            val ai = skillsAi()
+            skillReply(sk.more(text, cfg, ai), cfg)?.let { return it }
+            skillReply(sk.followUp(text, cfg, ai), cfg)?.let { return it }
         }
         if (fresh && MORE.containsMatchIn(n)) dialog.lastMoreable?.let { return process(it, cfg) }
         // «Отмени последнее» сразу после «выпила стакан воды» — отменяем отметку.
@@ -1396,7 +1397,19 @@ class AssistantEngine(
         localParser.parse(text, time.now(), time.zone())?.actions?.isNotEmpty() == true || special.parse(text, time.today()) != null
     }.getOrDefault(false)
 
-    private suspend fun runSkills(text: String, cfg: AssistantSettings): AssistantReply? = skillReply(skills?.handle(text, cfg, skillAi), cfg)
+    /**
+     * Модель для навыков — только если она действительно ответит: встроенная загружена или включено
+     * облако. Навыки по этому признаку решают, отвечать самим (Википедия) или отдать вопрос модели.
+     */
+    private suspend fun skillsAi(): ai.nova.core.skills.SkillAi? {
+        if (localChat?.available == true) return skillAi
+        if (!settings().useAI) return null
+        val cloud = try { aiProvider() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+        return if (cloud != null) skillAi else null
+    }
+
+    private suspend fun runSkills(text: String, cfg: AssistantSettings): AssistantReply? =
+        skillReply(skills?.handle(text, cfg, skillsAi()), cfg)
 
     /**
      * Маршрут и «куда ехать?» — до навыков, облака и поиска в интернете.

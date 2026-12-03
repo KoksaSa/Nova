@@ -388,8 +388,8 @@ class OfflineLlm(
         onChunk: ((String) -> Unit)?,
     ): String? {
         if (!available || LlamaNative.unsupportedReason != null) return null
-        // Второй телефон в фоне съел память — не рискуем закрытием приложения.
-        if (handle == 0L && !memoryOk()) { Logger.w(TAG, "мало памяти — отвечаю без модели"); return null }
+        // Другое приложение съело память — не рискуем закрытием нашего процесса.
+        if (handle == 0L) memoryProblem()?.let { Logger.w(TAG, "отвечаю без модели: $it"); problem = it; return null }
         cancelled = false
         answered = true
         return lock.withLock {
@@ -461,24 +461,31 @@ class OfflineLlm(
     }
 
     /**
-     * Модель ~1 ГБ плюс контекст: если свободной памяти мало, телефон может «убить» приложение
-     * (OOM-killer) — тогда лучше ответить без модели, чем закрыться.
+     * Модель плюс контекст: если памяти мало, телефон может «убить» приложение (OOM-killer) — тогда
+     * лучше ответить без модели, чем закрыться. Проверено на телефоне: модель на 2,5 ГБ при 3,4 ГБ
+     * свободных поднимала RSS до 3,25 ГБ, и lmkd убивал процесс вместе с историей разговора.
+     * Отсюда два условия: запас на контекст и правило «модель не больше четверти памяти телефона» —
+     * Android должен с ней ещё жить, а не выживать.
+     * @return null, если памяти хватает; иначе — что не так.
      */
-    private fun memoryOk(): Boolean = runCatching {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return@runCatching true
+    private fun memoryProblem(): String? = runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return@runCatching null
         val info = android.app.ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
-        // Модель читается через mmap: её страницы — файловый кэш, и ядро вытесняет их под давлением.
-        // Поэтому в память обязана влезть не копия файла целиком, а контекст и рабочая копия рантайма:
-        // модель на 2,5 ГБ нормально идёт на телефоне с 8 ГБ, хотя свободно там далеко не 3,4 ГБ.
-        info.availMem >= model.size * 6 / 10 + MEMORY_RESERVE_MIN
-    }.getOrDefault(true)
+        when {
+            info.totalMem < model.size * 4 ->
+                "модель $modelLabel слишком большая для этого телефона — в настройках нажмите «Обновить», Нова скачает подходящую"
+            info.availMem < model.size + MEMORY_RESERVE ->
+                "мало свободной памяти под модель $modelLabel — закройте другие приложения и спросите ещё раз"
+            else -> null
+        }
+    }.getOrNull()
 
     private fun ensureLoaded(): Long? {
         if (handle != 0L) return handle
-        if (!memoryOk()) {
-            Logger.w(TAG, "мало свободной памяти для офлайн-модели")
-            problem = "мало свободной памяти под модель ${modelLabel}"
+        memoryProblem()?.let {
+            Logger.w(TAG, "не запускаю офлайн-модель: $it")
+            problem = it
             return null
         }
         val threads = Runtime.getRuntime().availableProcessors().let { (it - 2).coerceIn(2, 6) }
@@ -524,9 +531,8 @@ class OfflineLlm(
         private const val WARMUP_DELAY_MS = 1_500L
         /** Столько модель держим в памяти после ответа: следующий вопрос ждать не будет. */
         private const val IDLE_UNLOAD_MS = 10 * 60_000L
-        /** Запас памяти сверх файла модели: контекст, граф вычислений, само приложение. */
         /** Запас на контекст, KV-кэш и работу приложения поверх файла модели. */
-        private const val MEMORY_RESERVE_MIN = 300_000_000L
+        private const val MEMORY_RESERVE = 1_200_000_000L
         /** Русский текст — примерно 2–3 символа на токен: так промпт и ответ помещаются в контекст. */
         private const val HISTORY_CHARS = 2400
         private const val LAST_CHARS = 1200

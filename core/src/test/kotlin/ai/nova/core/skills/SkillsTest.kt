@@ -380,6 +380,13 @@ class SkillsTest {
         assertTrue(a.extract.startsWith("Юрий Алексеевич Гагарин — советский космонавт и военный лётчик, первый человек, совершивший космический полёт."), a.extract)
         assertFalse(a.extract.contains("("))
         assertNull(WikiService.parseExtract(wikiMissing))
+        // Страница значений: Нова читала вслух «Хорус — многозначное слово:» и замолкала.
+        assertNull(WikiService.parseExtract("""{"query":{"pages":{"1":{"title":"Хорус","extract":"Хорус — многозначное слово: Хорус (лат. Horus) — древнеегипетский бог. Хорус — примарх."}}}}"""))
+        // «кто такой Хорус» не должен читать статью «Ересь Хоруса» о книжной серии.
+        assertTrue(WikiService.subjectTitle("Гагарин, Юрий Алексеевич", "Гагарин"))
+        assertFalse(WikiService.subjectTitle("Ересь Хоруса", "Хорус"))
+        // Заголовок без продолжения — тоже не ответ.
+        assertNull(WikiService.parseExtract("""{"query":{"pages":{"1":{"title":"Хорус","extract":"Хорус — это слово, которое в разных странах означает самые разные вещи и понятия:"}}}}"""))
         val stations = RadioCatalog.parseStations(radio).filter { RadioCatalog.allowed(it.url) }
         assertEquals(listOf("Европа Плюс", "Secure"), stations.map { it.name })
     }
