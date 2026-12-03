@@ -147,6 +147,10 @@ class OfflineLlm(
 
     override val available: Boolean get() = enabled && _state.value == State.Ready
 
+    /** Последняя причина, по которой модель не смогла ответить: её показываем вместо «не ответила». */
+    @Volatile
+    override var problem: String? = null
+
     /** Размер активной модели — для экрана настроек. */
     val sizeBytes: Long get() = model.size
 
@@ -464,17 +468,28 @@ class OfflineLlm(
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return@runCatching true
         val info = android.app.ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
-        // Нужен сам файл модели плюс запас на контекст и работу приложения.
-        info.availMem >= model.size + MEMORY_RESERVE
+        // Модель читается через mmap: её страницы — файловый кэш, и ядро вытесняет их под давлением.
+        // Поэтому в память обязана влезть не копия файла целиком, а контекст и рабочая копия рантайма:
+        // модель на 2,5 ГБ нормально идёт на телефоне с 8 ГБ, хотя свободно там далеко не 3,4 ГБ.
+        info.availMem >= model.size * 6 / 10 + MEMORY_RESERVE_MIN
     }.getOrDefault(true)
 
     private fun ensureLoaded(): Long? {
         if (handle != 0L) return handle
-        if (!memoryOk()) { Logger.w(TAG, "мало свободной памяти для офлайн-модели"); return null }
+        if (!memoryOk()) {
+            Logger.w(TAG, "мало свободной памяти для офлайн-модели")
+            problem = "мало свободной памяти под модель ${modelLabel}"
+            return null
+        }
         val threads = Runtime.getRuntime().availableProcessors().let { (it - 2).coerceIn(2, 6) }
         val h = runCatching { LlamaNative.load(file.absolutePath, CONTEXT, threads) }.getOrDefault(0L)
-        if (h == 0L) { Logger.w(TAG, "Модель не загрузилась"); return null }
+        if (h == 0L) {
+            Logger.w(TAG, "Модель не загрузилась")
+            problem = "файл модели не загрузился"
+            return null
+        }
         handle = h
+        problem = null
         return h
     }
 
@@ -510,7 +525,8 @@ class OfflineLlm(
         /** Столько модель держим в памяти после ответа: следующий вопрос ждать не будет. */
         private const val IDLE_UNLOAD_MS = 10 * 60_000L
         /** Запас памяти сверх файла модели: контекст, граф вычислений, само приложение. */
-        private const val MEMORY_RESERVE = 900_000_000L
+        /** Запас на контекст, KV-кэш и работу приложения поверх файла модели. */
+        private const val MEMORY_RESERVE_MIN = 300_000_000L
         /** Русский текст — примерно 2–3 символа на токен: так промпт и ответ помещаются в контекст. */
         private const val HISTORY_CHARS = 2400
         private const val LAST_CHARS = 1200

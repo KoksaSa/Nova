@@ -483,7 +483,9 @@ class AssistantEngine(
         val day = time.today()
         val zone = time.zone()
         val fromDevice = runCatching {
-            conversations.recent(limit * 10)
+            // recent() отдаёт свежие сверху: разворачиваем, иначе модель получает старые реплики
+            // и в обратном порядке — «а почему он предал?» относится уже не к тому, о ком говорили.
+            conversations.recent(limit * 10).reversed()
                 .filter { it.content.isNotBlank() && it.createdAt.atZone(zone).toLocalDate() == day }
                 .takeLast(limit)
                 .map {
@@ -542,9 +544,11 @@ class AssistantEngine(
         val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt) +
             researchFacts(text)?.let { "\n\n$it" }.orEmpty()
         val out = try {
+            // 220 токенов — на развёрнутый ответ в несколько предложений, а не на одну отписку.
             lc.reply(
                 system,
                 history,
+                maxTokens = 220,
                 onChunk = dialog.chunkSink,
             )
         } catch (e: CancellationException) {
@@ -552,19 +556,22 @@ class AssistantEngine(
         } catch (e: Exception) {
             Logger.w(TAG, "Офлайн-модель не ответила", e)
             null
-        }?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        }?.trim()?.takeIf { it.isNotEmpty() } ?: run {
+            // Модель есть, но не запустилась (мало памяти, битый файл): говорим причину, а не «не поняла».
+            lc.problem?.let { why ->
+                return AssistantReply(
+                    "Модель не запустилась: $why. Закройте лишние приложения или выберите модель поменьше в настройках.",
+                    offline = cfg.useAI,
+                )
+            }
+            return null
+        }
+        // «Не поняла вопрос» — это не ответ: пробуем другие пути, а не показываем отказ человеку.
+        if (looksLikeRefusal(out)) {
+            Logger.i(TAG, "Офлайн-модель отказалась отвечать — пробую иначе")
+            return null
+        }
         return AssistantReply(out, offline = cfg.useAI, provider = "Офлайн-модель", link = lastResearchLink, personaStyled = true)
-    }
-
-    /**
-     * Это реплика разговора, а не команда: вопрос, просьба к собеседнику, ответ в диалоге.
-     * Нужно, чтобы «не поняла команду» от модели не съедало обычный разговор.
-     */
-    private fun isChatTurn(text: String, cfg: AssistantSettings): Boolean {
-        if (ai.nova.core.ai.LocalChat.looksLikeChat(text)) return true
-        if (context.dialogMode || dialog.lastWasChat) return true
-        // Короткая реплика без команды: «всё хорошо», «спасибо», «скучно».
-        return ai.nova.core.ai.LocalChat.isSmallTalk(text) && localParser.parse(text, time.now(), time.zone()) == null
     }
 
     /**
@@ -598,8 +605,20 @@ class AssistantEngine(
         if (COMMAND_VERB.containsMatchIn(t)) return false
         if (PERSONAL_TOPIC.containsMatchIn(t)) return false
         if (text.trim().endsWith("?") || QUESTION_WORD.containsMatchIn(t) || QUESTION_INSIDE.containsMatchIn(t)) return true
+        // «Назови все легионы», «сравни Москву и Питер» — просьба о знаниях, а не команда телефону.
+        if (ASK_FOR_KNOWLEDGE.containsMatchIn(t)) return true
         // «игра года 2026» без вопросительного слова — всё равно фактический вопрос: год выдаёт запрос о событии.
         return YEAR_IN_TEXT.containsMatchIn(t) && t.any { it == ' ' }
+    }
+
+    /**
+     * Похоже на просьбу что-то сделать, а не на вопрос: «надо не забыть позвонить маме».
+     * Влияет только на порядок попыток (команда, потом разговор) и никогда не отменяет ответ модели.
+     */
+    private fun looksLikeActionRequest(text: String): Boolean {
+        if (text.trim().endsWith("?")) return false
+        val t = ai.nova.core.nlp.RuTokenizer.normalize(text)
+        return COMMAND_VERB.containsMatchIn(t) || ACTION_INTENT.containsMatchIn(t)
     }
 
     /** Модель вместо ответа сказала, что не поняла фразу. */
@@ -615,7 +634,9 @@ class AssistantEngine(
     private suspend fun chatReply(provider: AIProvider, text: String, cfg: AssistantSettings): AssistantReply? {
         val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt) +
             researchFacts(text)?.let { "\n\n$it" }.orEmpty()
-        val history = (if (cfg.locked) emptyList() else context.messages.takeLast(6)) + ChatMessage(ChatMessage.Role.USER, text)
+        // История — тот же разговор с Новой, что и на телефоне: после перезапуска «а почему он?»
+        // должно пониматься так же. На блокировке историю не отдаём: в ней могут быть личные данные.
+        val history = (if (cfg.locked) emptyList() else localHistory()) + ChatMessage(ChatMessage.Role.USER, text)
         val answer = try {
             provider.complete(AIRequest(system = system, messages = history, maxTokens = 300)).text.trim()
         } catch (e: CancellationException) {
@@ -1523,25 +1544,34 @@ class AssistantEngine(
         deviceFirst(text, cfg)?.let { return it }
         // «Мой размер обуви 38» — факт о себе, а не расход на 38 ₽: спрашиваем раньше моделей.
         offerFact(text)?.let { return it }
-        // 4.95. Встроенная модель на телефоне — до облака: без интернета, без ключей, ничего не уходит наружу.
-        // Правила впереди: если фразу понял разбор команд, модель не спрашиваем — она медленнее и может ошибиться.
-        // Вопрос и живая реплика — ответ как собеседник; остальное — попытка понять фразу как команду.
+        // 4.95. Всё, что не поняли правила, понимает модель. Раньше фраза уходила модели только если
+        // её признавали «вопросом» по списку вопросительных слов: «назови все легионы, лояльные Императору»
+        // в этот список не попадало и получало «не поняла». Теперь решает не список слов, а модель:
+        // она получает исходную фразу вместе с историей разговора и сама решает, вопрос это или команда.
+        // Правила остаются впереди — на них точные, предсказуемые действия (будильник, заметка, расход).
         var devicePlanned = false
+        // Облако только что не ответило (сеть, лимит, сервер лежит): не ждём тот же таймаут ещё раз —
+        // отвечаем на телефоне сразу. Через несколько минут снова пробуем облако.
+        val cloudCooldown = lastAiFailure?.let { java.time.Duration.between(it.at, time.now()).toMillis() < AI_COOLDOWN_MS } == true
         localModel()?.let {
             val known = runCatching { localParser.parse(text, time.now(), time.zone()) }.getOrNull()
             if (known == null) {
-                val chat = ai.nova.core.ai.LocalChat.looksLikeChat(text) ||
-                    ai.nova.core.ai.LocalChat.isStrongChat(text) ||
-                    ai.nova.core.ai.LocalChat.isSmallTalk(text)
-                val answer = if (chat) localAnswer(text, cfg) else onDeviceCommand(text, cfg).also { devicePlanned = true }
-                answer?.let { reply -> return reply }
+                // Похоже на просьбу что-то сделать — сначала пробуем понять фразу как команду.
+                if (looksLikeActionRequest(text)) {
+                    devicePlanned = true
+                    onDeviceCommand(text, cfg)?.let { reply -> return reply }
+                }
+                // Вопрос и живая реплика: отвечает модель — на телефоне без интернета.
+                // Не ответила (или сказала «не поняла») — дальше пробуем облако, если оно включено.
+                localAnswer(text, cfg)?.let { reply -> return reply }
+                if (!devicePlanned) {
+                    devicePlanned = true
+                    onDeviceCommand(text, cfg)?.let { reply -> return reply }
+                }
             }
         }
         // 5. Облачный AI — только если он включён и доступен; иначе офлайн-парсер.
         var aiError: AIException? = null
-        // Облако только что не ответило (сеть, лимит, сервер лежит): не ждём тот же таймаут ещё раз —
-        // отвечаем на телефоне сразу. Через несколько минут снова пробуем облако.
-        val cloudCooldown = lastAiFailure?.let { java.time.Duration.between(it.at, time.now()).toMillis() < AI_COOLDOWN_MS } == true
         if (cfg.useAI && cloudCooldown) {
             Logger.w(TAG, "Облачный AI недавно не ответил — отвечаю на устройстве")
             aiError = AIException.Network(null)
@@ -1555,15 +1585,16 @@ class AssistantEngine(
                     val plan = guardDeviceActions(planWithAI(provider, text, cfg), text)
                     lastAiFailure = null
                     val used = (provider as? ChainAIProvider)?.lastUsed ?: provider
-                    // Разговор, а не команда: модель ответила «не поняла команду» (или ничего не ответила).
-                    // Спрашиваем её же как собеседника, без инструкции про JSON — на этом «Начни разговор» не ломался.
-                    if (plan.actions.isEmpty() && plan.slot == null && isChatTurn(text, cfg) && looksLikeRefusal(plan.reply)) {
-                        chatReply(provider, text, cfg)?.let { answer ->
-                            return answer.copy(usedAI = true, provider = "${used.type.title} · ${used.model}")
-                        }
+                    val label = "${used.type.title} · ${used.model}"
+                    // Модель не нашла ни действия, ни ответа — или отделалась «не поняла команду».
+                    // Спрашиваем её же как собеседника, без инструкции про JSON: на любой вопрос
+                    // должен быть ответ, а не отказ. Если и тут пусто — идём дальше по локальным путям.
+                    if (plan.actions.isEmpty() && plan.slot == null && (plan.reply.isBlank() || looksLikeRefusal(plan.reply))) {
+                        Logger.w(TAG, "Модель не ответила на фразу — спрашиваю как собеседника")
+                        chatReply(provider, text, cfg)?.let { answer -> return answer.copy(usedAI = true, provider = label) }
+                    } else {
+                        return execute(plan, usedAI = true, offline = false, name = cfg.assistantName).copy(provider = label)
                     }
-                    return execute(plan, usedAI = true, offline = false, name = cfg.assistantName)
-                        .copy(provider = "${used.type.title} · ${used.model}")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: AIException) {
@@ -1581,8 +1612,10 @@ class AssistantEngine(
         // «Посоветуй, чем заняться в выходные» — просьба, а не задача на выходные.
         if (ai.nova.core.ai.LocalChat.isStrongChat(text)) localAnswer(text, cfg)?.let { return it }
         val parsed = localParser.parse(text, time.now(), time.zone())
-        // Вопрос или просьба, которую не понял разбор команд, — отвечает офлайн-модель, а не «сохранить заметкой?».
-        if (parsed == null && ai.nova.core.ai.LocalChat.looksLikeChat(text)) localAnswer(text, cfg)?.let { return it }
+        // Модель на телефоне — последний шанс понять фразу до честного «модели нет».
+        // Раньше здесь стояла проверка «похоже на вопрос», и всё, что в неё не попадало,
+        // уходило в «сохранить как заметку?». Вопрос больше не превращается в заметку никогда.
+        if (parsed == null) localAnswer(text, cfg)?.let { return it }
         // Фразу не поняли правила: офлайн-модель переписывает её в короткую команду, а выполняет
         // её тот же разбор — действия не выдумываются и опасное по-прежнему требует подтверждения.
         // Если модель уже пробовала до облака, второй раз её не спрашиваем.
@@ -1605,16 +1638,32 @@ class AssistantEngine(
         }
         localAnswer(text, cfg)?.let { return it }
         if (parsed != null) runCatching { onNotUnderstood(text) }
-        val reason = when {
-            !cfg.useAI -> "Не совсем поняла."
-            aiError is AIException.NotConfigured || aiError == null -> "Не поняла, а облачный AI не настроен."
-            else -> "Не поняла, а облачный AI недоступен: ${aiError?.message}"
+        // Ответить нечем: правила фразу не поняли, а модели нет. Говорим честно, что именно нужно,
+        // вместо «не поняла запрос» и списка команд — человек спрашивал, а не ошибался в команде.
+        val blocked = when {
+            aiError is AIException.NotConfigured || aiError is AIException.Unauthorized ->
+                "Ключ облачного AI не принят. Проверьте его в настройках — и спросите ещё раз."
+            aiError != null -> "Облачный AI сейчас недоступен. Отвечу, когда связь вернётся."
+            localChat == null -> noModelText(cfg)
+            // Модель есть, но не смогла: причину знает она сама — говорим её, а не «не ответила».
+            localChat?.problem != null -> "Модель не запустилась: ${localChat?.problem}. " +
+                "Закройте лишние приложения и спросите ещё раз или выберите модель поменьше в настройках."
+            else -> "Модель не ответила. Спросите ещё раз через минуту."
         }
-        return AssistantReply(
-            "$reason Попробуйте сказать иначе, например: «расход 500 рублей на продукты», «добавь задачу…», " +
-                "«напомни завтра в 10 утра…», «что у меня на сегодня». Скажите «что ты умеешь» — расскажу подробнее.",
-            offline = cfg.useAI,
-        )
+        return AssistantReply(blocked, offline = cfg.useAI)
+    }
+
+    /**
+     * Ответ на фразу, которую правила не поняли, а модели нет. Это не «не поняла запрос»: человеку
+     * говорим, чего не хватает для ответа на любые вопросы, и своим тоном — характер слышен и здесь.
+     */
+    private fun noModelText(cfg: AssistantSettings): String = when (cfg.persona) {
+        Persona.CARING -> "Извините, без модели я на свободные вопросы не отвечу. " +
+            "Включите модель на телефоне в настройках — и спрашивайте о чём угодно."
+        Persona.BUSINESS -> "Модель не включена. Свободный вопрос не отвечу. " +
+            "Включите модель на телефоне или облачный AI в настройках."
+        Persona.PLAYFUL -> "Ой, без модели я не посоображаю. Включите модель на телефоне в настройках — " +
+            "и спрашивайте что угодно."
     }
 
     /**
@@ -1901,7 +1950,7 @@ class AssistantEngine(
         val onlyMutations = result.outcomes.all { it.kind == Outcome.Kind.CHANGED }
         val parts = ArrayList<String>()
         when {
-            plan.actions.isEmpty() -> parts += plan.reply.ifBlank { "Не совсем поняла. Повторите, пожалуйста, иначе." }
+            plan.actions.isEmpty() -> parts += plan.reply.ifBlank { "Уточните, что сделать?" }
             // Для изменений AI-ответ звучит естественнее, но только если всё действительно выполнено.
             onlyMutations && plan.reply.isNotBlank() && !result.hasErrors && result.outcomes.isNotEmpty() -> parts += plan.reply
             else -> parts += result.outcomes.map { it.text }
@@ -1957,10 +2006,9 @@ class AssistantEngine(
     }
 
     /**
-     * Фраза не распознана локальными правилами:
-     *  - в диалоге о записи (мозговой штурм) — дописываем сказанное в неё;
-     *  - повествовательная фраза — предлагаем сохранить заметкой (не теряем мысль);
-     *  - иначе — null (подсказка, что умею).
+     * Фраза не распознана локальными правилами. Единственный оставшийся случай — диалог о записи
+     * (мозговой штурм): дописываем сказанное в неё. Всё остальное уходит модели, а не в «сохранить
+     * заметкой?»: человек мог задать вопрос, и превращать его в заметку нельзя.
      */
     private fun localFallback(text: String, cfg: AssistantSettings): AssistantPlan? {
         val focus = context.focus
@@ -1969,12 +2017,6 @@ class AssistantEngine(
                 "", listOf(AssistantAction.AppendNote(TargetRef(focus.id, null, setOf(focus.type)), text.trim().replaceFirstChar { it.uppercase() })),
                 expectFollowUp = true,
             )
-        }
-        val words = text.trim().split(Regex("\\s+")).size
-        // Вопрос — не заметка: «какая игра стала игрой года в 2026 году» человек ждёт ответа, а не записи.
-        val question = text.trim().endsWith("?") || looksLikeWorldQuestion(text)
-        if (!cfg.useAI && words >= 3 && !question) {
-            return AssistantPlan("", emptyList(), slot = SlotRequest.SaveAsNote(text.trim(), "Не совсем поняла команду. Сохранить это как заметку?"))
         }
         return null
     }
@@ -2025,6 +2067,14 @@ class AssistantEngine(
         /** Глагол действия: фраза остаётся командой, даже если начинается с «как» или кончается «?». */
         private val COMMAND_VERB = Regex(
             """(?:^|\s)(?:включи|включай|выключи|переключи|поставь|поставьте|включите|выключите|установи|скачай|открой|откройте|запусти|позвони|позвоните|напиши|напишите|отправь|прочитай|прочти|покажи|покажите|запиши|запишите|добавь|добавьте|напомни|напомните|купи|купите|удали|убери|отмени|найди|поищи|закажи|забронируй|создай|сделай|переведи|загугли|построй)(?:\s|$)""",
+        )
+        /** Просьба о знаниях: «назови», «перечисли», «сравни», «опиши». */
+        private val ASK_FOR_KNOWLEDGE = Regex(
+            """(?:^|\s)(?:назови|назовите|перечисли|перечислите|сравни|сравните|опиши|опишите|объясни|объясните)(?:\s|$)""",
+        )
+        /** «Надо», «пора», «не забыть» — человек просит действие, даже без глагола команды. */
+        private val ACTION_INTENT = Regex(
+            """(?:^|\s)(?:надо|нужно|пора|хочу|хотел\w*|не\s+забуд\w*|не\s+забыть|купить|позвонить|напомнить|сохрани|запиши|добавь)(?:\s|$)""",
         )
         /** Вопрос о своих записях, деньгах и устройстве: там интернет не нужен. */
         private val PERSONAL_TOPIC = Regex(

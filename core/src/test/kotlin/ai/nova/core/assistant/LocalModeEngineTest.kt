@@ -91,16 +91,14 @@ class LocalModeEngineTest {
         assertTrue(mom.text.contains("Ольга"), mom.text)
     }
 
-    @Test fun unknownPhraseOfferedAsNote() = runTest {
+    /** Без модели непонятная фраза не превращается в заметку: говорим, чего не хватает для ответа. */
+    @Test fun unknownPhraseIsNotTurnedIntoNote() = runTest {
         val env = env()
-        val offer = env.engine.handle("у Пети отличный вкус на книги")
-        assertTrue(offer.text.contains("Сохранить это как заметку"), offer.text)
-        env.engine.handle("да")
-        assertTrue(env.store.notes.all().single().title.startsWith("У Пети отличный вкус"))
-        val offer2 = env.engine.handle("у соседей опять шумный ремонт")
-        assertTrue(offer2.awaitingAnswer)
-        env.engine.handle("нет")
-        assertEquals(1, env.store.notes.all().size)
+        val reply = env.engine.handle("у Пети отличный вкус на книги")
+        assertFalse(reply.text.contains("Сохранить это как заметку"), reply.text)
+        assertTrue(reply.text.contains("Включите модель на телефоне"), reply.text)
+        assertFalse(reply.awaitingAnswer)
+        assertTrue(env.store.notes.all().isEmpty())
     }
 
     @Test fun offlineSemanticSearchViaSynonyms() = runTest {
@@ -152,8 +150,10 @@ class LocalModeEngineTest {
         assertTrue(bye.endsDialog)
         assertFalse(bye.expectFollowUp)
         assertFalse(env.engine.context.dialogMode)
-        val offer = env.engine.handle("у соседей опять шумный ремонт")
-        assertTrue(offer.text.contains("Сохранить это как заметку"), "обычный диалог не включает дописывание в записи")
+        val before = env.store.notes.all().size
+        val after = env.engine.handle("у соседей опять шумный ремонт")
+        assertFalse(after.text.contains("Сохранить это как заметку"), "обычный диалог не включает дописывание в записи")
+        assertEquals(before, env.store.notes.all().size)
     }
 
     @Test fun voiceWithoutDialogModeStopsAfterCommand() = runTest {
@@ -173,8 +173,10 @@ class LocalModeEngineTest {
         assertTrue(env.engine.context.dialogMode)
         env.engine.endDialog()
         assertFalse(env.engine.context.dialogMode)
-        val offer = env.engine.handle("у соседей опять шумный ремонт")
-        assertTrue(offer.text.contains("Сохранить это как заметку"), "после окончания диалога фраза не дописывается в идею")
+        val before = env.store.notes.all().size
+        val after = env.engine.handle("у соседей опять шумный ремонт")
+        assertFalse(after.text.contains("Сохранить это как заметку"), "после окончания диалога в записи не дописываем")
+        assertEquals(before, env.store.notes.all().size)
     }
 
     @Test fun bareWakeWordKeepsListening() = runTest {

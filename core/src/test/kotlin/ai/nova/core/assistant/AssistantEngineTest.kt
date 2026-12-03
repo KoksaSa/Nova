@@ -163,7 +163,7 @@ class AssistantEngineTest {
         assertEquals(1, env.scheduler.scheduled.size)
         assertEquals("Я люблю зелёный чай", env.store.memories.all().single().content)
         val unknown = env.engine.handle("абракадабра")
-        assertTrue(unknown.text.contains("AI не настроен"))
+        assertTrue(unknown.text.contains("Включите модель на телефоне"), "ответ: ${unknown.text}")
     }
 
     @Test fun birthdayNoteScenarioOffline() = runTest {
