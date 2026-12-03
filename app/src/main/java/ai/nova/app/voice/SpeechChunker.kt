@@ -45,6 +45,9 @@ object SpeechChunker {
         val saidWords = words(said)
         if (answerWords.isEmpty()) return ""
         if (saidWords.isEmpty()) return answer
+        // Прозвучало уже почти всё: хвост не найден потому, что готовый текст короче
+        // и чище прозвучавшего черновика. Повторять ответ целиком нельзя — человек услышит его дважды.
+        if (coverage(answerWords, saidWords) >= 0.7) return ""
         for (k in minOf(saidWords.size, 12) downTo 1) {
             val tail = saidWords.takeLast(k).map(::word)
             // Ищем последнее совпадение: ответы повторяются, и раннее вхождение съедало уже сказанное.
@@ -57,7 +60,39 @@ object SpeechChunker {
         return answer
     }
 
+    /** Какая доля слов ответа уже прозвучала: сравниваем по словам, без порядка. */
+    private fun coverage(answer: List<String>, said: List<String>): Double {
+        val saidWords = said.map(::word).filter { it.isNotEmpty() }.toHashSet()
+        val answerWords = answer.map(::word).filter { it.isNotEmpty() }
+        if (answerWords.isEmpty()) return 1.0
+        return answerWords.count { it in saidWords }.toDouble() / answerWords.size
+    }
+
     private fun words(text: String) = text.split(Regex("""\s+""")).filter { it.isNotBlank() }
+
+    /**
+     * Защита от зацикливания модели: она повторяет одну и ту же фразу, и человек слышит её десятки раз.
+     * Такую фразу вслух произносим один раз, а когда повторов становится слишком много, замолкаем совсем.
+     */
+    class Repeats(private val limit: Int = 2) {
+        private val said = HashSet<String>()
+        private var repeats = 0
+
+        /** Стоит ли читать фразу вслух. */
+        fun allow(sentence: String): Boolean {
+            if (silent) return false
+            val key = sentence.lowercase().replace('ё', 'е').filter { it.isLetterOrDigit() }
+            if (key.length < 12) return true
+            if (said.add(key)) return true
+            repeats++
+            if (repeats >= limit) silent = true
+            return false
+        }
+
+        /** Модель зациклилась: дальше говорить нечего. */
+        var silent = false
+            private set
+    }
 
     /** Слово без регистра, знаков и «ё»: «Привет!» и «привет» — одно и то же слово. */
     private fun word(text: String) = text.lowercase().replace('ё', 'е').filter { it.isLetterOrDigit() }

@@ -661,7 +661,9 @@ class AssistantEngine(
             // Вопрос о конкретном факте («какая последняя версия») не должен превращаться в рассказ
             // о соседней статье с похожим названием: у рассказа о предмете фильтр не нужен.
             val strict = intent?.let { it.shape.asksForFact && it.shape != ai.nova.core.nlp.AnswerShape.METHOD } == true
-            val result = lookUp(query, force = true, mode = cfg.webMode, entity = entity, strict = strict)
+            val result = lookUp(
+                query, force = true, mode = cfg.webMode, entity = entity, strict = strict, shape = intent?.shape,
+            )
             cache[query] = result
             return result
         }
@@ -676,17 +678,32 @@ class AssistantEngine(
         // Просьба про интернет уже с материалами на руках смысла не имеет — второй заход только тормозит.
         val asked = searchRequest(out)
         if (asked != null && found == null) {
-            Logger.i(TAG, "модель попросила поиск: «$asked»")
-            lookup = look(asked)
+            val query = searchQuery(asked, subject)
+            Logger.i(TAG, "модель попросила поиск: «$query»")
+            lookup = look(query)
             clarify(lookup)?.let { return TurnAnswer(null, null, it) }
             found = lookup.research
-            out = if (found == null) stripSearchRequest(out) else askIt(asked, found) ?: stripSearchRequest(out)
+            out = if (found == null) stripSearchRequest(out) else askIt(text, found) ?: stripSearchRequest(out)
         } else if (asked != null) {
             out = stripSearchRequest(out)
         }
         // «Не знаю» — не ответ: сначала пробуем интернет, и только потом сдаёмся.
         if (out == null || looksLikeRefusal(out) || looksUnsure(out)) {
             val searched = if (found?.sources.isNullOrEmpty()) look(subject) else lookup
+            clarify(searched)?.let { return TurnAnswer(null, null, it) }
+            if (!searched.research?.sources.isNullOrEmpty()) {
+                found = searched.research
+                out = askIt(text, found) ?: out
+            }
+        }
+        // Просили перечень, а модель рассказала о теме вообще: без пунктов просьба не выполнена.
+        // Тогда перечень берём из страниц, а не из памяти модели, — иначе вместо списка легионов
+        // приходит рассказ о римской армии.
+        if (intent?.shape == ai.nova.core.nlp.AnswerShape.LIST && out != null &&
+            found?.sources.isNullOrEmpty() && !hasListItems(out)
+        ) {
+            Logger.i(TAG, "просили перечень, а пунктов нет — ищу материалы")
+            val searched = look(subject)
             clarify(searched)?.let { return TurnAnswer(null, null, it) }
             if (!searched.research?.sources.isNullOrEmpty()) {
                 found = searched.research
@@ -742,6 +759,7 @@ class AssistantEngine(
         mode: ai.nova.core.web.WebMode = ai.nova.core.web.WebMode.AUTO,
         entity: ai.nova.core.web.Entity = ai.nova.core.web.Entity(""),
         strict: Boolean = false,
+        shape: ai.nova.core.nlp.AnswerShape? = null,
     ): Lookup {
         // Режим «без интернета»: никаких запросов вообще, даже если модель просит.
         if (mode == ai.nova.core.web.WebMode.OFF) return Lookup(null, entity)
@@ -769,7 +787,10 @@ class AssistantEngine(
                 null
             }
         }
-        val fromEncyclopedia = dossier?.facts.orEmpty().mapNotNull { fact ->
+        // Перечни и способы собираем из страниц поиска: статья энциклопедии на вопрос «на что ловить
+        // щуку» отвечает «рыбалка — это отдых», и модель пересказывает определение вместо приманок.
+        val encyclopediaFacts = if (shape?.wantsEncyclopedia == false) emptyList() else dossier?.facts.orEmpty()
+        val fromEncyclopedia = encyclopediaFacts.mapNotNull { fact ->
             val url = fact.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             ai.nova.core.web.WebSource(
                 title = fact.source,
@@ -933,7 +954,13 @@ class AssistantEngine(
         // расписания, новости, «последняя», «сейчас». Остальное модель отвечает сама.
         // Даты встроенная модель путает («10 ноября 2022» вместо 5 октября 2021), а проверяемая
         // дата стоит одного поиска: ошибка в годе хуже, чем лишние секунды ожидания.
-        val stale = intent != null && (intent.fresh && intent.shape.asksForFact || intent.shape == ai.nova.core.nlp.AnswerShape.DATE)
+        // Перечень по памяти не собрать: модель называет первое, что вспомнит, и путает эпохи
+        // («легионы» у неё то римские, то китайские). Страницы поиска дают настоящие названия.
+        val stale = intent != null && (
+            intent.fresh && intent.shape.asksForFact ||
+                intent.shape == ai.nova.core.nlp.AnswerShape.DATE ||
+                intent.shape == ai.nova.core.nlp.AnswerShape.LIST
+            )
         return RESEARCH_HINT.containsMatchIn(t) || FRESH_FACTS.containsMatchIn(t) || stale
     }
 
@@ -947,6 +974,20 @@ class AssistantEngine(
         if (text.isEmpty()) return null
         return SEARCH_REQUEST.find(text)?.groupValues?.get(1)?.trim()?.takeIf { it.length in 2..120 }
     }
+
+    /**
+     * Запрос в интернет из просьбы модели. «ПОИСК: рыбалка, щука, вода, приманка, глубина» — это список
+     * слов, а не запрос: по нему находится статья «Рыбалка». Такой список заменяем самим вопросом.
+     */
+    private fun searchQuery(asked: String, question: String): String {
+        val words = asked.split(',', ';', '·').map { it.trim() }.filter { it.isNotEmpty() }
+        return if (words.size >= 3) question else asked
+    }
+
+    /** Ответ и правда перечень: две строки и больше начинаются с маркера пункта. */
+    private fun hasListItems(reply: String): Boolean = reply.lineSequence()
+        .map { it.trim() }
+        .count { it.startsWith("•") || it.startsWith("- ") || it.startsWith("* ") || NUMBERED_LINE.containsMatchIn(it) } >= 2
 
     /** Модель вместо ответа сказала, что не знает: повод сходить в интернет, а не готовый ответ. */
     private fun looksUnsure(reply: String): Boolean {
@@ -2544,6 +2585,8 @@ class AssistantEngine(
          * В JVM флаг `(?i)` без `(?u)` не сворачивает регистр кириллицы, поэтому «ПОИСК:» иначе не ловился.
          */
         private val SEARCH_REQUEST = Regex("""(?imu)(?:^|\s)\[?поиск\s*[:：]\s*(.{2,120}?)\]?(?:\s|$|\.)""")
+        /** Строка перечня: «1.», «1)», «2 —». Модель нумерует пункты по-разному. */
+        private val NUMBERED_LINE = Regex("""^\d{1,2}[.)]\s+""")
         /** Модель не уверена — повод проверить в интернете. */
         private val UNSURE = Regex(
             """(?iu)(?:не\s+знаю|не\s+уверен\w*|не\s+могу\s+(?:ответить|сказать|подтвердить)|""" +

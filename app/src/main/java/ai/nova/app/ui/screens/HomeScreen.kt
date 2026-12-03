@@ -617,7 +617,12 @@ fun ChatScreen(vm: HomeViewModel, onMic: () -> Unit, onBack: () -> Unit, keyboar
             if (ui.stage == VoiceStage.PROCESSING && draft.isBlank()) {
                 item(key = "thinking") { ThinkingBubble() }
             }
-            if (draft.isNotBlank() && (ui.stage == VoiceStage.PROCESSING || ui.stage == VoiceStage.ANSWERING)) {
+            // Готовый ответ уже в истории — живой пузырь убираем сразу, иначе текст виден дважды
+            // и копия пропадает только через мгновение, когда очистится черновик.
+            val answered = history.lastOrNull()?.role == MessageRole.ASSISTANT
+            if (!answered && draft.isNotBlank() &&
+                (ui.stage == VoiceStage.PROCESSING || ui.stage == VoiceStage.ANSWERING)
+            ) {
                 item(key = "live-answer") { LiveAnswerBubble(draft, reading = ui.stage == VoiceStage.ANSWERING) }
             }
             reply?.let { r ->

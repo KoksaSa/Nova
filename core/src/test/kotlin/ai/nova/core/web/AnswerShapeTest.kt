@@ -75,6 +75,43 @@ class AnswerShapeTest {
         assertEquals("Версии:\n\n* Windows 10\n* Windows 11", stars)
     }
 
+    /** Вступление о чувствах вместо ответа: «Как же я люблю рассказывать тебе правду!» — не ответ. */
+    @Test
+    fun признаниеВЛюбвиПередОтветомУбирается() {
+        val clean = AnswerFormatter.tidy(
+            "Золотце, солнышко моё, как же я люблю рассказывать тебе правду! Windows 11 вышла 5 октября 2021 года.",
+        )
+        assertEquals("Windows 11 вышла 5 октября 2021 года.", clean)
+    }
+
+    /** Служебная просьба о поиске — для программы: вслух человек слышал «поиск, рыбалка, щука». */
+    @Test
+    fun служебнаяСтрокаПоискаНеЧитается() {
+        assertTrue(AnswerFormatter.isServiceLine("ПОИСК: рыбалка, щука, вода, приманка"))
+        assertTrue(!AnswerFormatter.isServiceLine("Щуку ловят на блесну и воблер."))
+        val said = AnswerFormatter.spoken("ПОИСК: рыбалка, щука, вода", emptyList())
+        assertEquals("", said)
+    }
+
+    /** Пункты через пустую строку — один перечень: пустые строки между ними только растягивают ответ. */
+    @Test
+    fun пунктыПеречняИдутПлотно() {
+        assertEquals(
+            "• Спиннинг — способ ловли.\n• Донка — метод ловли.",
+            AnswerFormatter.tidy("• Спиннинг — способ ловли.\n\n• Донка — метод ловли."),
+        )
+    }
+
+    /** Один пункт из перечня — не список: маркер перед единственной фразой выглядит как сбой. */
+    @Test
+    fun одиночныйПунктБезМаркера() {
+        assertEquals("Рыбалка — это хобби.", AnswerFormatter.tidy("•  Рыбалка — это хобби."))
+        assertEquals(
+            "Приманки:\n\n• Блесна\n• Воблер",
+            AnswerFormatter.tidy("Приманки:\n\n• Блесна\n• Воблер"),
+        )
+    }
+
     @Test
     fun источникиОстаютсяПриЛюбомНамерении() {
         val text = AnswerFormatter.display(longAnswer, listOf(source), null, AnswerShape.DATE)

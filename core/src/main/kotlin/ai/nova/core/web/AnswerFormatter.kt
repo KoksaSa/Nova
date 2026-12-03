@@ -32,8 +32,7 @@ object AnswerFormatter {
      *
      * Если категория предмета известна ([kind]), предложения раскладываются по разделам справки —
      * маленькая модель просит их в промпте, но почти никогда не ставит сама.
-     */
-    fun structure(text: String, kind: EntityKind? = null): String {
+     */    fun structure(text: String, kind: EntityKind? = null): String {
         if (text.isBlank() || text.contains("**") || isList(text)) return text
         // Абзацы от прошлой разметки («определение» отдельной строкой) не мешают разложить ответ по разделам.
         val flat = text.replace(Regex("""\s*\n\s*"""), " ").trim()
@@ -62,6 +61,32 @@ object AnswerFormatter {
     private fun isBullet(line: String): Boolean =
         line.startsWith("•") || line.startsWith("- ") || line.startsWith("* ") || NUMBERED.containsMatchIn(line)
 
+    /**
+     * Один пункт — это не перечень. Так бывает, когда проверка по источникам убрала остальные пункты:
+     * маркер остаётся один и выглядит как сбой разметки.
+     */
+    private fun unbulletSingleItem(text: String): String {
+        val lines = text.lines()
+        if (lines.count { isBullet(it.trim()) } != 1) return text
+        return lines.joinToString("\n") { line ->
+            if (isBullet(line.trim())) line.trim().replaceFirst(BULLET, "") else line
+        }
+    }
+
+    private val BULLET = Regex("""^(?:[•*]|-\s|\d+[.)]\s)\s*""")
+
+    /** Два пункта через пустую строку — это один перечень, а не два абзаца. */
+    private val LOOSE_BULLETS = Regex("""(?m)^([•*]\s[^\n]*)\n\n(?=[•*]\s)""")
+
+    /** Пункты-предложения: каждый длинный, с точкой в конце — это пересказ абзацем, а не перечень. */
+    private fun unbulletProse(text: String): String {
+        val lines = text.lines().filter { it.isNotBlank() }
+        if (lines.size < 3) return text
+        val bare = lines.map { BULLET.replace(it.trim(), "").trim() }
+        val prose = lines.all { isBullet(it.trim()) } && bare.all { it.length >= 50 && it.endsWith('.') }
+        return if (prose) bare.joinToString(" ") else text
+    }
+
     private fun itemText(line: String): String = line
         .removePrefix("•").removePrefix("* ").removePrefix("- ")
         .replaceFirst(NUMBERED, "")
@@ -74,6 +99,9 @@ object AnswerFormatter {
     }
 
     private val NUMBERED = Regex("""^\d+[.)]\s""")
+
+    /** Служебная просьба модели о поиске: «ПОИСК: …». Пишется программе, а не человеку. */
+    private val SEARCH_LINE = Regex("""(?iu)^\s*\[?(?:поиск|search)\s*[:：]""")
 
     /** Разметка раздела («**Внешний вид.**») в готовом ответе. */
     private val BOLD_SECTION = Regex("""\*\*[^*\n]{1,48}\.\*\*\s*""")
@@ -256,6 +284,14 @@ object AnswerFormatter {
         "(?iu)(?:^|(?<=[.!?…]\\s))$ADDRESS[^.!?…]{0,60}[.!?…]\\s*$",
     )
 
+    /**
+     * Первое предложение — только чувства, без единого факта: «Как же я люблю рассказывать тебе правду!»
+     * Человек ждёт ответ, а не признание в любви.
+     */
+    private val EMOTION_LEAD = Regex(
+        "(?iu)^[^.!?…]{0,110}(?:люблю|обожаю|рада|счастлив\\w*|влюблен\\w*)[^.!?…]{0,110}!\\s*",
+    )
+
     /** «По данным Википедии, …» — модель ссылается на источник в тексте; ссылки и так под ответом. */
     private val ATTRIBUTION = Regex(
         """(?iu)(?:^|(?<=[.!?]\s))(?:по\s+(?:данным|информации|сведениям)\s+(?:[а-яё]{3,20}|[«"][^»"]{3,40}[»"])\s*[,:]?|как\s+(?:сообщает|пишет)\s+[а-яё]{3,20}\s*[,:]?)\s*""",
@@ -267,10 +303,16 @@ object AnswerFormatter {
      * что источники собраны и лежат ниже. Длинная библиография вслух утомляет и мешает ответу.
      */
     fun spoken(answer: String, sources: List<WebSource>): String {
-        val clean = tidy(answer)
+        val clean = tidy(answer).lines().filterNot { isServiceLine(it) }.joinToString("\n").trim()
         if (sources.isEmpty()) return clean
         return "$clean $SOURCES_SAID"
     }
+
+    /**
+     * Служебная строка, которую модель пишет программе, а не человеку: «ПОИСК: последняя версия Windows».
+     * Вслух её читать нельзя — человек слышит «поиск, рыбалка, щука, вода».
+     */
+    fun isServiceLine(text: String): Boolean = SEARCH_LINE.containsMatchIn(text.trim())
 
     /**
      * Убирает то, из-за чего ответ выглядит повтором: ссылки, которые модель придумала сама
@@ -284,6 +326,7 @@ object AnswerFormatter {
         repeat(3) {
             val before = text
             text = ADDRESS_LEAD.replace(FILLER_LEAD.replace(text, ""), "")
+            text = EMOTION_LEAD.replace(text, "")
             if (text == before) return@repeat
         }
         text = MD_LINK.replace(text, "$1").replace(BROKEN_LINK, "$1")
@@ -306,6 +349,17 @@ object AnswerFormatter {
             .replace(Regex("""\n{3,}"""), "\n\n")
         // Список модель иногда повторяет второй раз без разметки: пункты уже названы выше.
         text = dropRepeatedItems(text)
+        // Из перечня остался один пункт: маркер «•» перед единственной фразой читается как поломка.
+        text = unbulletSingleItem(text)
+        // Пункты через пустую строку читаются как отдельные абзацы: перечень должен быть плотным.
+        while (true) {
+            val next = LOOSE_BULLETS.replace(text, "$1\n")
+            if (next == text) break
+            text = next
+        }
+        // Просьба о перечне, а в ответе проза, размеченная пунктами: «• Ловля щуки – один из самых…» —
+        // это абзац, а не список. Читать такое списком трудно, поэтому возвращаем текст в абзац.
+        text = unbulletProse(text)
         // Маленькая модель копирует разметку прошлого ответа и оставляет пустые заголовки
         // («**Внешний вид.**» без единого слова) — такой раздел только сбивает с толку.
         text = dropEmptyHeadings(text)

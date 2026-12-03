@@ -196,4 +196,19 @@ class WebPriorityTest {
         assertTrue(chat != null, "до собеседника дело не дошло: ${ai.requests.size} запросов")
         assertTrue(chat!!.system.contains("Факты из интернета"), "первый же ответ был без материалов")
     }
+
+    /**
+     * Перечень ищется всегда: по памяти модель называет первое, что вспомнит, и путает эпохи
+     * («легионы» у неё то римские, то китайские). Названия должны приходить со страниц.
+     */
+    @Test
+    fun listQuestionIsResearched() = runBlocking {
+        val net = Net()
+        val env = env(net)
+        env.ai = ScriptedAI { req ->
+            if (req.system.contains("JSON")) "Не поняла команду." else "• Воблеры\n• Блесны"
+        }
+        env.engine.handle("на что лучше ловить щуку")
+        assertTrue(net.hits.get() > 0, "перечень остался без поиска")
+    }
 }

@@ -90,6 +90,9 @@ class ResearchManager(
         return pages.mapNotNull { (hit, html) ->
             val text = if (html.isNullOrBlank()) "" else ContentExtractor.text(html)
             val body = text.ifBlank { hit.snippet }
+            // Магазинная страница без внятного текста: вместо ответа модель пересказывает меню
+            // («Научная фантастика Попаданцы Боевая фантастика…»). Такую страницу не читаем.
+            if (html != null && text.length > 800 && !readable(text)) return@mapNotNull null
             if (body.isBlank()) null else WebSource(
                 title = hit.title,
                 site = UrlGuard.site(hit.url),
@@ -101,6 +104,10 @@ class ResearchManager(
         }.filterNot { SourceVerifier.offTopic(question, it.snippet + " " + it.title) }
             .take(MAX_SOURCES)
     }
+
+    /** Связный текст, а не меню: хотя бы три предложения нормальной длины. */
+    private fun readable(text: String): Boolean =
+        Regex("""[^.!?…]{60,}[.!?…]""").findAll(text).take(3).count() >= 3
 
     private val cache = TtlCache<String, Research>(20 * 60_000L)
 

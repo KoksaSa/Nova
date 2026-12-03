@@ -114,6 +114,14 @@ class QueryIntentTest {
         assertTrue(overview.contains("**Термин**"), "рассказ о предмете остался без плана")
     }
 
+    /** Просьбы посоветовать и «на что ловить» — это перечень, а не рассказ о предмете. */
+    @Test
+    fun советИВыборДаютПеречень() {
+        assertEquals(AnswerShape.LIST, shape("Посоветуй почитать книгу про космос"))
+        assertEquals(AnswerShape.LIST, shape("На что лучше ловить щуку?"))
+        assertEquals(AnswerShape.LIST, shape("Расскажи, какие легионы лояльны императору"))
+    }
+
     @Test
     fun подсказкаМоделиЗависитОтНамерения() {
         val hints = AnswerShape.entries.map { QueryIntent(it).instruction }

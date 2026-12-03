@@ -372,6 +372,8 @@ class VoiceController(
         val written = StringBuilder()
         // Что уже ушло в озвучку: по нему находим непрозвучавший конец готового ответа.
         val said = StringBuilder()
+        // Модель иногда зацикливается на одной фразе: вслух она звучит один раз, а не двадцать.
+        val repeats = SpeechChunker.Repeats()
         /** Перебили словом «стоп» — разговор заканчивается; просто речью — продолжаем слушать. */
         var endedByStopWord = false
         interrupted.set(false)
@@ -396,7 +398,8 @@ class VoiceController(
                 try {
                     for (sentence in queue) {
                         if (interrupted.get() || !settings.value.ttsEnabled) break
-                        runCatching { tts.speak(SpeechText.forSpeech(sentence)) }
+                        val forSpeech = SpeechText.forSpeech(sentence)
+                        runCatching { tts.speak(forSpeech) }
                     }
                 } finally {
                     watcher?.cancel()
@@ -408,8 +411,13 @@ class VoiceController(
                         written.append(piece)
                         raw.append(piece)
                         SpeechChunker.flush(raw) { sentence ->
-                            said.append(' ').append(sentence)
-                            queue.trySend(sentence)
+                            // Пока модель пишет, вслух идёт её черновик — значит и служебная строка
+                            // «ПОИСК: …», и «Золотце, солнышко моё,» попали бы в озвучку.
+                            val speech = forSpeaking(sentence)
+                            if (speech.isNotBlank() && repeats.allow(speech)) {
+                                said.append(' ').append(speech)
+                                queue.trySend(speech)
+                            }
                         }
                         _draft.value = written.toString()
                         // Видно, за сколько Нова начинает отвечать: жалобы на минуты ожидания проверяются числом.
@@ -437,8 +445,11 @@ class VoiceController(
             if (willSpeak) {
                 // Хвост, который остался в буфере, и всё, что пришло не от модели (облако, команды), говорим целиком.
                 SpeechChunker.flush(raw, last = true) { sentence ->
-                    said.append(' ').append(sentence)
-                    queue.trySend(sentence)
+                    val speech = forSpeaking(sentence)
+                    if (speech.isNotBlank() && repeats.allow(speech)) {
+                        said.append(' ').append(speech)
+                        queue.trySend(speech)
+                    }
                 }
                 val streamed = written.toString().trim()
                 if (result.speakLanguage != null && streamed.isEmpty()) {
@@ -476,6 +487,15 @@ class VoiceController(
         }
         if (interrupted.get()) return reply.copy(expectFollowUp = true)
         return reply
+    }
+
+    /**
+     * Что из черновика можно читать вслух. Служебную строку «ПОИСК: …» модель пишет для программы,
+     * а не для человека; обращение и вступление в начале ответа — тоже шум.
+     */
+    private fun forSpeaking(sentence: String): String {
+        val clean = ai.nova.core.web.AnswerFormatter.tidy(sentence)
+        return if (ai.nova.core.web.AnswerFormatter.isServiceLine(clean)) "" else clean
     }
 
     companion object {
