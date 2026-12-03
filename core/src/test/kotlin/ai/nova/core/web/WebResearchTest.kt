@@ -117,6 +117,36 @@ class WebResearchTest {
         assertEquals(2, CitationManager.parse(display).size)
     }
 
+    /** Модель любит повторяться и приписывать свои ссылки — в ответе это выглядит как «сказала дважды». */
+    @Test
+    fun повторИСвоиСсылкиУбираютсяИзОтвета() {
+        val answer = """
+            Зимородок — небольшая яркая птица.
+            Зимородок — небольшая яркая птица.
+            **Внешний вид.** Яркое оперение и длинный клюв.
+
+            Вот ссылки на информацию: https://example.com/zimorodok
+            Подробнее: [Википедия](https://ru.wikipedia.org/wiki/Зимородок).
+        """.trimIndent()
+        val clean = AnswerFormatter.tidy(answer)
+        assertEquals(1, Regex("небольшая яркая птица").findAll(clean).count(), "предложение повторилось: $clean")
+        assertFalse(clean.contains("example.com"), "ссылка модели осталась: $clean")
+        assertFalse(clean.contains("Вот ссылки"), "пустая строка про ссылки осталась: $clean")
+        assertTrue(clean.contains("**Внешний вид.**"), "разметка разделов потерялась: $clean")
+        // «Подробнее: …» — тоже фраза про ссылки: настоящие источники приложение покажет ниже.
+        assertFalse(clean.contains("Подробнее"), "обрывок про ссылки остался: $clean")
+    }
+
+    @Test
+    fun ссылкаВнутриАбзацаТожеУбирается() {
+        // Так ответила модель на телефоне: ссылка без адреса и «Вот ссылки» в конце абзаца.
+        val answer = "Зимородок — птица, которая стремится к солнцу. Вот ссылки на информацию: [зимородок]( зимородок)"
+        val clean = AnswerFormatter.tidy(answer)
+        assertFalse(clean.contains("Вот ссылки"), "фраза про ссылки осталась: $clean")
+        assertFalse(clean.contains("[зимородок]("), "битая ссылка осталась: $clean")
+        assertTrue(clean.startsWith("Зимородок — птица"), clean)
+    }
+
     @Test
     fun материалыМоделиОграниченыПоОбъёму() {
         val sources = (1..8).map {
@@ -161,6 +191,40 @@ class WebResearchTest {
         assertEquals(2, research.sites)
         assertTrue(research.prompt.contains("Факты из интернета"))
         assertTrue(research.sources.all { it.accessed == "2026-12-03" })
+    }
+
+    @Test
+    fun одноимённыйСериалНеСчитаетсяИсточником() {
+        // «Зимородок» — ещё и турецкий сериал: такая страница формально релевантна, а по сути чужая тема.
+        val series = "Зимородок сериал смотреть онлайн все серии. Главный герой сериала Ферит, " +
+            "актёр Афра Сарачоглу, сюжет и эпизоды, трейлер на телеканале."
+        val bird = "Обыкновенный зимородок — мелкая птица семейства зимородковых. Питается рыбой."
+        assertTrue(SourceVerifier.offTopic("кто такой зимородок", series))
+        assertFalse(SourceVerifier.offTopic("кто такой зимородок", bird))
+    }
+
+    @Test
+    fun вопросОСериалеНеОтфильтровывается() {
+        val series = "Сериал Зимородок: сюжет, актёры, эпизоды и трейлер."
+        assertFalse(SourceVerifier.offTopic("расскажи про сериал зимородок", series))
+    }
+
+    @Test
+    fun длинныйОтветДелитсяНаАбзацы() {
+        val answer = "Зимородок — мелкая птица. Живёт у воды. Питается рыбой. Гнездится в норах. " +
+            "Окрас яркий, голубовато-зелёный сверху."
+        val shown = AnswerFormatter.display(answer, emptyList())
+        assertTrue(shown.contains("\n\n"), "ответ остался одной простынёй: $shown")
+        // Определение — отдельной первой строкой, как в справке.
+        assertTrue(shown.lines().first().endsWith("мелкая птица."), shown)
+        // Термин выделен, а тире на месте: «**Зимородок** — мелкая птица.»
+        assertTrue(shown.startsWith("**Зимородок** — мелкая птица."), shown)
+    }
+
+    @Test
+    fun ответСРазделамиНеПереформатируется() {
+        val answer = "**Зимородок** — птица.\n\n**Внешний вид.** Яркое оперение. Длинный клюв."
+        assertEquals(answer, AnswerFormatter.structure(answer))
     }
 
     @Test

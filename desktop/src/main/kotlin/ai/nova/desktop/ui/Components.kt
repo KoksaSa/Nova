@@ -70,7 +70,12 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
@@ -239,6 +244,36 @@ fun Toast(message: Pair<Boolean, String>?, onTimeout: () -> Unit, modifier: Modi
         }
     }
 }
+
+/**
+ * Ответ Новы с простой разметкой: **жирный** термин и названия разделов, «#» — заголовок, «-» — пункт.
+ * Полноценный Markdown на компьютере не нужен: модели отвечают именно этой разметкой.
+ */
+fun markdownAnnotated(text: String): AnnotatedString = buildAnnotatedString {
+    text.replace("\r\n", "\n").split('\n').forEachIndexed { index, raw ->
+        if (index > 0) append('\n')
+        val line = raw.trimEnd()
+        val heading = MD_HEADING.find(line)
+        val bullet = MD_BULLET.containsMatchIn(line)
+        val body = when {
+            heading != null -> heading.groupValues[2]
+            bullet -> line.trimStart().replaceFirst(MD_BULLET, "")
+            else -> line
+        }
+        if (bullet) append("•  ")
+        var pos = 0
+        MD_BOLD.findAll(body).forEach { m ->
+            append(body.substring(pos, m.range.first))
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(m.groupValues[1]) }
+            pos = m.range.last + 1
+        }
+        append(body.substring(pos))
+    }
+}
+
+private val MD_HEADING = Regex("^(#{1,6})\\s+(.*)$")
+private val MD_BULLET = Regex("^\\s*[-*•]\\s+")
+private val MD_BOLD = Regex("\\*\\*(.+?)\\*\\*")
 
 /** Строка настройки: название, пояснение, переключатель. */
 @Composable

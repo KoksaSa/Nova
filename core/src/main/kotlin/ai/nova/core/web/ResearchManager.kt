@@ -56,12 +56,38 @@ class ResearchManager(
         }
         // Неудачу не запоминаем: сеть могла пропасть на минуту, и следующий вопрос должен попробовать снова.
         if (hits.isEmpty()) return Research(question, queries, emptyList(), listOf("поиск ничего не нашёл"), online = false)
-        val chosen = SourceVerifier.keep(hits, MAX_SOURCES)
+        // Берём с запасом: часть страниц отсеется как не по теме (одноимённый сериал вместо птицы).
+        var sources = read(SourceVerifier.keep(hits, MAX_SOURCES + 2), question, today)
+        if (sources.isEmpty()) {
+            // Вся выдача оказалась про одноимённый сериал или фильм: повторяем поиск с исключением
+            // чужого жанра. Без этого модель уверенно пересказывает сюжет вместо сути вопроса.
+            val refined = queries.map { "$it ${SourceVerifier.excludeFiction()}" }
+            val again = coroutineScope {
+                refined.map { q -> async { withTimeoutOrNull(SEARCH_TIMEOUT_MS) { search.search(q) }.orEmpty() } }
+                    .flatMap { it.await() }
+            }
+            sources = read(SourceVerifier.keep(again, MAX_SOURCES + 2), question, today)
+            Logger.i(TAG, "выдача была не по теме, уточнённый поиск дал ${sources.size} источников")
+        }
+        val notes = buildList {
+            if (sources.isEmpty()) add("подходящих источников не нашлось")
+            if (sources.size < MIN_SOURCES && sources.isNotEmpty()) add("нашлось мало источников")
+            if (sources.isNotEmpty() && sources.none { it.snippet.length > 200 }) add("страницы открылись только выдержками")
+        }
+        val research = Research(question, queries, sources, notes)
+        if (research.found) cache.put(cacheKey, research)
+        Logger.i(TAG, "исследование: запросов ${queries.size}, источников ${sources.size}, сайтов ${research.sites}")
+        return research
+    }
+
+    /** Прочитать страницы и оставить только те, что действительно про предмет вопроса. */
+    private suspend fun read(hits: List<WebHit>, question: String, today: LocalDate): List<WebSource> {
+        if (hits.isEmpty()) return emptyList()
         val pages = coroutineScope {
-            chosen.map { hit -> hit to async { withTimeoutOrNull(PAGE_TIMEOUT_MS) { fetcher.html(hit.url) } } }
+            hits.map { hit -> hit to async { withTimeoutOrNull(PAGE_TIMEOUT_MS) { fetcher.html(hit.url) } } }
                 .map { (hit, deferred) -> hit to deferred.await() }
         }
-        val sources = pages.mapNotNull { (hit, html) ->
+        return pages.mapNotNull { (hit, html) ->
             val text = if (html.isNullOrBlank()) "" else ContentExtractor.text(html)
             val body = text.ifBlank { hit.snippet }
             if (body.isBlank()) null else WebSource(
@@ -72,15 +98,8 @@ class ResearchManager(
                 accessed = today.toString(),
                 snippet = body,
             )
-        }
-        val notes = buildList {
-            if (sources.size < MIN_SOURCES) add("нашлось мало источников")
-            if (sources.none { it.snippet.length > 200 }) add("страницы открылись только выдержками")
-        }
-        val research = Research(question, queries, sources, notes)
-        if (research.found) cache.put(cacheKey, research)
-        Logger.i(TAG, "исследование: запросов ${queries.size}, источников ${sources.size}, сайтов ${research.sites}")
-        return research
+        }.filterNot { SourceVerifier.offTopic(question, it.snippet + " " + it.title) }
+            .take(MAX_SOURCES)
     }
 
     private val cache = TtlCache<String, Research>(20 * 60_000L)

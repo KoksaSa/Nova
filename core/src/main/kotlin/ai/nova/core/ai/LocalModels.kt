@@ -153,7 +153,8 @@ object LocalModels {
         RegexOption.IGNORE_CASE,
     )
 
-    private val GREETING_WORDS = Regex("""^(?:привет|приветик|здравствуй|здравствуйте|хай|доброе\s+утро|добрый\s+день|добрый\s+вечер)\b""")
+    // Явная проверка «дальше не буква» вместо `\b`: в Java `\b` знает только латиницу.
+    private val GREETING_WORDS = Regex("""(?iu)^(?:привет|приветик|здравствуй|здравствуйте|хай|доброе\s+утро|добрый\s+день|добрый\s+вечер)(?![\p{L}\p{N}])""")
 
     private fun isGreeting(text: String): Boolean =
         GREETING_WORDS.containsMatchIn(text.trim().lowercase().replace('ё', 'е'))

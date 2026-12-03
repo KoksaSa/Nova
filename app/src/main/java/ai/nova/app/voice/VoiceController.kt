@@ -429,12 +429,14 @@ class VoiceController(
                 } else {
                     // Готовый ответ мог измениться после чистки (служебная преамбула, приветствие, обрыв
                     // по таймауту): договариваем всё, что ещё не прозвучало, а не только точный хвост.
-                    val rest = SpeechChunker.remainder(result.text, said.toString())
+                    // Вслух читаем ровно то, что предназначено для озвучки: без списка источников.
+                    val spoken = result.spokenText ?: result.text
+                    val rest = SpeechChunker.remainder(spoken, said.toString())
                     if (rest.isNotBlank()) {
                         ai.nova.core.util.Logger.d(TAG, "договариваю хвост ответа: ${rest.length} символов")
                         queue.trySend(rest)
                     }
-                    ai.nova.core.util.Logger.d(TAG, "озвучено ${said.length + rest.length} из ${result.text.length} символов ответа")
+                    ai.nova.core.util.Logger.d(TAG, "озвучено ${said.length + rest.length} из ${spoken.length} символов ответа")
                 }
             }
             queue.close()

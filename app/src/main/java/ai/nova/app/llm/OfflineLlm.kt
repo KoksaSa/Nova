@@ -400,9 +400,14 @@ class OfflineLlm(
                 // Недавний разговор, но не длиннее контекста (2048 токенов): старые реплики отбрасываем,
                 // а последний вопрос пользователя берём всегда (при необходимости — укороченным).
                 val msgs = ArrayList<String>()
-                msgs += "system"; msgs += clean(system).take(1500)
+                // Промпт с материалами длиннее характера: обрезать его нельзя, иначе модель отвечает
+                // по памяти и повторяет свой прошлый ответ. Режем только разговорную часть.
+                msgs += "system"; msgs += clean(system, SYSTEM_CHARS)
                 val last = history.lastOrNull()
-                var budget = HISTORY_CHARS - (last?.content?.length ?: 0).coerceAtMost(LAST_CHARS)
+                // Длинный системный промпт (материалы поиска) уже занял контекст: историю тогда
+                // оставляем символической, иначе ответ некуда генерировать.
+                val room = if (system.length > 2000) SHORT_HISTORY_CHARS else HISTORY_CHARS
+                var budget = room - (last?.content?.length ?: 0).coerceAtMost(LAST_CHARS)
                 val earlier = history.dropLast(1).takeLast(8).reversed().takeWhile { m -> budget -= m.content.length; budget > 0 }.reversed()
                 for (m in earlier + listOfNotNull(last)) {
                     msgs += if (m.role == ChatMessage.Role.ASSISTANT) "assistant" else "user"
@@ -412,10 +417,16 @@ class OfflineLlm(
                 // иначе модель держит память и очередь следующих вопросов.
                 val job = kotlinx.coroutines.currentCoroutineContext()
                 // Когда модель выдала очередной кусок: по этому времени видно, пишет она или встала.
+                // Пока модель читает длинный промпт (материалы, история), токенов ещё нет: на телефоне
+                // это десять–двадцать секунд. Поэтому тишину до первого токена считаем отдельно.
                 val lastTokenAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+                var firstToken = false
                 val listener = LlamaNative.TokenListener { piece ->
                     val go = !cancelled && job[kotlinx.coroutines.Job]?.isActive != false
-                    if (go) lastTokenAt.set(System.currentTimeMillis())
+                    if (go) {
+                        firstToken = true
+                        lastTokenAt.set(System.currentTimeMillis())
+                    }
                     // Куски уходят в озвучку сразу: она начинает говорить, пока модель пишет дальше.
                     if (go) runCatching { onChunk?.invoke(piece) }
                     go
@@ -429,7 +440,8 @@ class OfflineLlm(
                         delay(1000)
                         val silent = System.currentTimeMillis() - lastTokenAt.get()
                         val total = System.currentTimeMillis() - startedAt
-                        if (silent >= STALL_TIMEOUT_MS || total >= MAX_REPLY_MS) {
+                        val limit = if (firstToken) STALL_TIMEOUT_MS else PROMPT_TIMEOUT_MS
+                        if (silent >= limit || total >= MAX_REPLY_MS) {
                             Logger.w(TAG, "останавливаю модель: тишина ${silent / 1000} с, всего ${total / 1000} с")
                             cancelled = true
                             synchronized(nativeLock) { LlamaNative.stop(h) }
@@ -525,8 +537,9 @@ class OfflineLlm(
 
     /** Эмодзи и прочие символы вне BMP модели не нужны, а в JNI передаются неудобно. */
     // «<|im_start|>» в тексте (сообщение, страница) не должно стать служебной меткой модели.
-    private fun clean(s: String) = buildString { s.forEach { ch -> if (!Character.isSurrogate(ch)) append(ch) } }
-        .replace("<|", "< |").replace("|>", "| >").take(2000)
+    private fun clean(s: String, max: Int = 2000): String =
+        buildString { s.forEach { ch -> if (!Character.isSurrogate(ch)) append(ch) } }
+            .replace("<|", "< |").replace("|>", "| >").take(max)
 
     companion object {
         private const val TAG = "OfflineLlm"
@@ -540,6 +553,8 @@ class OfflineLlm(
         private const val CONTEXT = 3072
         /** Модель встала — новых токенов нет столько времени: значит, она не ответит. */
         private const val STALL_TIMEOUT_MS = 15_000L
+        /** Сколько ждём первый токен: чтение промпта с материалами длиннее, чем генерация. */
+        private const val PROMPT_TIMEOUT_MS = 45_000L
         /** Общий предел на один ответ: страховка от бесконечной генерации, а не от длины ответа. */
         private const val MAX_REPLY_MS = 90_000L
         /** Загружаем модель заранее, но не в первую секунду запуска: пусть сначала отрисуется экран. */
@@ -551,6 +566,10 @@ class OfflineLlm(
         /** Русский текст — примерно 2–3 символа на токен: так промпт и ответ помещаются в контекст. */
         private const val HISTORY_CHARS = 2400
         private const val LAST_CHARS = 1200
+        /** Сколько символов занимает системный промпт: знания и материалы в него не влезают короче. */
+        private const val SYSTEM_CHARS = 3200
+        /** История рядом с материалами: только чтобы модель знала, о чём был вопрос. */
+        private const val SHORT_HISTORY_CHARS = 300
         private const val KEY_VERIFIED = "verified"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_FILE = "file"

@@ -231,7 +231,12 @@ private fun MessageRow(m: ConversationMessage) {
                     .then(if (mine) Modifier else Modifier.border(1.dp, p.outline, shape))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
-                SelectionContainer { Text(body, style = MaterialTheme.typography.bodyLarge.copy(color = if (mine) p.onUserBubble else p.text)) }
+                SelectionContainer {
+                    Text(
+                        remember(body) { markdownAnnotated(body) },
+                        style = MaterialTheme.typography.bodyLarge.copy(color = if (mine) p.onUserBubble else p.text),
+                    )
+                }
             }
             if (references.isNotEmpty()) SourcesList(references)
             Row(Modifier.height(24.dp).padding(top = 4.dp, start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {

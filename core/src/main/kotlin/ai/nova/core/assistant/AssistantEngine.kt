@@ -569,23 +569,36 @@ class AssistantEngine(
         val base = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt)
         // Модель — мозг: сначала отвечает сама. Материалы из интернета нужны только в режиме проверки.
         var found = if (wantsResearch(text, cfg)) lookUp(text, force = true, mode = cfg.webMode) else null
-        var out = askModel(lc, base, history, text, found?.sources.orEmpty())
+        // Ответ, который могут переписать после проверки, вслух не читаем: иначе человек слышит его дважды.
+        var stream = found == null && !wantsResearch(text, cfg) && !needsFacts(text)
+        var out = askModel(lc, base, history, text, found?.sources.orEmpty(), stream = stream)
         // Модель сама решила, что нужны свежие данные: ищем именно то, что она попросила.
         // Просьба про интернет уже с материалами на руках смысла не имеет — второй заход только тормозит.
         val asked = searchRequest(out)
         if (asked != null && found == null) {
             Logger.i(TAG, "модель попросила поиск: «$asked»")
             found = lookUp(asked, force = true, mode = cfg.webMode)
-            out = if (found == null) stripSearchRequest(out) else askModel(lc, base, history, asked, found.sources) ?: stripSearchRequest(out)
+            stream = false
+            out = if (found == null) stripSearchRequest(out) else askModel(lc, base, history, asked, found.sources, stream = false) ?: stripSearchRequest(out)
         } else if (asked != null) {
             out = stripSearchRequest(out)
+        }
+        // Факт о конкретном предмете: маленькая модель отвечает уверенно и неправильно — сверяем.
+        if (out != null && found?.sources.isNullOrEmpty() &&
+            cfg.webMode == ai.nova.core.web.WebMode.AUTO && needsFacts(text)
+        ) {
+            val searched = lookUp(text, force = true, mode = cfg.webMode)
+            if (!searched?.sources.isNullOrEmpty()) {
+                found = searched
+                out = askModel(lc, base, history, text, searched.sources, stream = false) ?: out
+            }
         }
         // «Не знаю» — не ответ: сначала пробуем интернет, и только потом сдаёмся.
         if (out == null || looksLikeRefusal(out) || looksUnsure(out)) {
             val searched = if (found?.sources.isNullOrEmpty()) lookUp(text, force = true, mode = cfg.webMode) else found
             if (!searched?.sources.isNullOrEmpty()) {
                 found = searched
-                out = askModel(lc, base, history, text, searched.sources) ?: out
+                out = askModel(lc, base, history, text, searched.sources, stream = false) ?: out
             }
         }
         if (out == null) {
@@ -605,9 +618,10 @@ class AssistantEngine(
         }
         val sources = found?.sources.orEmpty()
         val answer = unverifiedNote(out, found)
+        val spoken = ai.nova.core.web.AnswerFormatter.spoken(answer, sources)
         return AssistantReply(
             text = ai.nova.core.web.AnswerFormatter.display(answer, sources),
-            spokenText = ai.nova.core.web.AnswerFormatter.spoken(answer, sources),
+            spokenText = spoken,
             sources = sources,
             offline = cfg.useAI,
             provider = "Офлайн-модель",
@@ -623,10 +637,15 @@ class AssistantEngine(
         history: List<ChatMessage>,
         question: String,
         sources: List<ai.nova.core.web.WebSource>,
+        stream: Boolean = true,
     ): String? {
-        val system = base + if (sources.isEmpty()) "" else "\n\n" + ai.nova.core.web.ResearchAnalyzer.prompt(question, sources)
+        // С материалами характер мешает: модель цепляется за «Золотце» и пересказывает его вместо фактов.
+        val system = if (sources.isEmpty()) base else ai.nova.core.web.ResearchAnalyzer.system(question, sources)
+        // Ответ по материалам даём в отдельном контексте: только вопрос и источники. Иначе маленькая
+        // модель цепляется за собственный прошлый ответ из истории и повторяет его слово в слово.
+        val messages = if (sources.isEmpty()) history else listOfNotNull(history.lastOrNull())
         return try {
-            lc.reply(system, history, maxTokens = ANSWER_TOKENS, onChunk = dialog.chunkSink)
+            lc.reply(system, messages, maxTokens = ANSWER_TOKENS, onChunk = if (stream) dialog.chunkSink else null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -660,36 +679,54 @@ class AssistantEngine(
                 null
             }
         }
-        if (!deep?.sources.isNullOrEmpty()) {
-            return deep
+        // Энциклопедия — первая: под неё подстраивается и выбор страниц, и ответ модели.
+        // Без этого на «кто такой зимородок» в материалы попадал сериал с тем же названием.
+        val dossier = research?.let { service ->
+            try {
+                withTimeoutOrNull(RESEARCH_TIMEOUT_MS) { service.gather(question) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logger.w(TAG, "Поиск фактов не сработал: ${e::class.simpleName}")
+                null
+            }
         }
-        // Запасной путь: короткие факты из открытых источников без загрузки страниц.
-        val service = research ?: return deep
-        val dossier = try {
-            withTimeoutOrNull(RESEARCH_TIMEOUT_MS) { service.gather(question) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Logger.w(TAG, "Поиск фактов не сработал: ${e::class.simpleName}")
-            null
-        }
-        if (dossier == null || dossier.isEmpty) return deep
-        val sources = dossier.facts.map { fact ->
+        val fromEncyclopedia = dossier?.facts.orEmpty().mapNotNull { fact ->
+            val url = fact.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             ai.nova.core.web.WebSource(
                 title = fact.source,
-                site = fact.url?.let { ai.nova.core.web.UrlGuard.site(it) } ?: "интернет",
-                url = fact.url.orEmpty(),
+                site = ai.nova.core.web.UrlGuard.site(url),
+                url = url,
                 accessed = time.today().toString(),
-                snippet = fact.text,
+                snippet = fact.text.take(ENCYCLOPEDIA_CHARS),
             )
-        }.filter { it.url.isNotBlank() }
-        return ai.nova.core.web.ResearchManager.Research(
-            question = question,
-            queries = listOf(question),
-            sources = sources,
-            notes = emptyList(),
-            online = true,
-        )
+        }
+        // Энциклопедия — первая: по ней же отбираем остальные страницы, чтобы в материалы не попадал
+        // одноимённый сериал. Без этого на «кто такой зимородок» модель пересказывала сюжет сериала.
+        val anchor = (fromEncyclopedia.firstOrNull { it.site.contains("wikipedia", ignoreCase = true) && it.snippet.length >= 150 }
+            ?: deep?.sources.orEmpty().firstOrNull {
+                ai.nova.core.web.SourceVerifier.authoritative(it.url) && it.snippet.length >= 150
+            })?.snippet
+        val subject = ai.nova.core.nlp.RuTokenizer.tokenize(question)
+            .map { it.norm }.filter { it.length >= 5 }.toSet()
+        fun onTopic(snippet: String): Boolean = anchor == null ||
+            ai.nova.core.web.SourceVerifier.sameTopic(anchor, snippet, subject, min = 3)
+        // К энциклопедии добавляем не больше двух страниц: остальные почти всегда про одноимённый сериал.
+        val extra = (fromEncyclopedia.filter { onTopic(it.snippet) } + deep?.sources.orEmpty().filter { onTopic(it.snippet) })
+            .filterNot { ai.nova.core.web.SourceVerifier.offTopic(question, it.title + " " + it.snippet) }
+            .distinctBy { it.url.substringBefore('#').trimEnd('/') }
+            .let { list -> if (anchor == null) list.take(LOOKUP_SOURCES) else list.take(EXTRA_SOURCES + 1) }
+        val merged = extra.ifEmpty { fromEncyclopedia.take(1) }
+        if (merged.isNotEmpty() || deep != null) {
+            return ai.nova.core.web.ResearchManager.Research(
+                question = question,
+                queries = deep?.queries ?: listOf(question),
+                sources = merged,
+                notes = deep?.notes.orEmpty(),
+                online = deep?.online ?: true,
+            )
+        }
+        return null
     }
 
     /**
@@ -701,6 +738,13 @@ class AssistantEngine(
         if (cfg.webMode == ai.nova.core.web.WebMode.RESEARCH) return true
         return RESEARCH_HINT.containsMatchIn(RuTokenizer.normalize(text))
     }
+
+    /**
+     * Вопрос о конкретном предмете, человеке или месте: «кто такой зимородок», «что такое МКС».
+     * На такие вопросы маленькая модель отвечает уверенно и неправильно, поэтому ответ проверяем
+     * по источникам — но только после того, как она ответила сама.
+     */
+    private fun needsFacts(text: String): Boolean = FACT_QUESTION.containsMatchIn(text)
 
     /** Ответ без служебной строки «ПОИСК: …»: если кроме неё ничего нет — null, ответа нет. */
     private fun stripSearchRequest(answer: String?): String? =
@@ -786,6 +830,16 @@ class AssistantEngine(
         } else if (asked != null) {
             answer = stripSearchRequest(answer)
         }
+        // Факт о конкретном предмете: своими знаниями тут легко ошибиться — сверяем с источниками.
+        if (!answer.isNullOrEmpty() && found?.sources.isNullOrEmpty() &&
+            cfg.webMode == ai.nova.core.web.WebMode.AUTO && needsFacts(text)
+        ) {
+            val searched = lookUp(text, force = true, mode = cfg.webMode)
+            if (!searched?.sources.isNullOrEmpty()) {
+                found = searched
+                answer = ask(text, searched) ?: answer
+            }
+        }
         // Не знает или сомневается — вот теперь идём проверять, а не выдумывать.
         if (answer.isNullOrEmpty() || looksLikeRefusal(answer) || looksUnsure(answer)) {
             val searched = if (found?.sources.isNullOrEmpty()) lookUp(text, force = true, mode = cfg.webMode) else found
@@ -815,7 +869,7 @@ class AssistantEngine(
     ): String {
         val sources = found?.sources.orEmpty()
         if (sources.isEmpty()) return base
-        return base + "\n\n" + ai.nova.core.web.ResearchAnalyzer.prompt(question, sources)
+        return ai.nova.core.web.ResearchAnalyzer.system(question, sources)
     }
 
     /**
@@ -2257,6 +2311,17 @@ class AssistantEngine(
          * телефон успевает договорить его вслух.
          */
         private const val ANSWER_TOKENS = 550
+        /** Сколько источников отдаём модели: энциклопедия плюс страницы поиска. */
+        private const val LOOKUP_SOURCES = 5
+        /** Сколько страниц поиска добавляем к энциклопедической статье. */
+        private const val EXTRA_SOURCES = 2
+        /** Энциклопедическую статью берём вступлением: дальше идут легенды карт и мелочи. */
+        private const val ENCYCLOPEDIA_CHARS = 600
+        /** Вопрос о конкретном предмете — ответ стоит проверить по источникам. */
+        private val FACT_QUESTION = Regex(
+            """(?iu)(?:^|[\s,.])(?:кто\s+(?:такой|такая|такие|это)|что\s+(?:ты\s+)?знаешь\s+(?:о|об)|""" +
+                """где\s+находится|в\s+каком\s+году|сколько\s+лет)""",
+        )
         /** Явная просьба проверить: поиск уместен сразу, не дожидаясь решения модели. */
         private val RESEARCH_HINT = Regex(
             """(?iu)(?:поищи|поискать|исследуй|изучи подробно|разберись подробно|проверь информацию|""" +

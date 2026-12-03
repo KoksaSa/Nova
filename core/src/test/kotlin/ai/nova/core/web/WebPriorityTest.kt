@@ -45,10 +45,10 @@ class WebPriorityTest {
         val net = Net()
         val env = env(net)
         val ai = ScriptedAI { req ->
-            if (req.system.contains("JSON")) "Не поняла команду." else "Фотосинтез — это превращение света в энергию."
+            if (req.system.contains("JSON")) "Не поняла команду." else "Небо голубое из-за рассеяния света."
         }.also { env.ai = it }
-        val reply = env.engine.handle("что такое фотосинтез")
-        assertTrue(reply.text.contains("Фотосинтез"), "ответ модели потерялся: ${reply.text}")
+        val reply = env.engine.handle("почему небо голубое")
+        assertTrue(reply.text.contains("рассеяния"), "ответ модели потерялся: ${reply.text}")
         assertEquals(0, net.hits.get(), "с обычным вопросом Нова ушла в интернет")
         assertTrue(ai.requests.none { it.system.contains("Факты из интернета") }, "в промпт подмешали поиск")
     }
@@ -70,6 +70,19 @@ class WebPriorityTest {
         assertTrue(ai.requests.any { it.system.contains("Факты из интернета") }, "материалы до модели не дошли")
         assertTrue(reply.text.contains("Windows"), "ответ по материалам потерялся: ${reply.text}")
         assertTrue(!reply.text.contains("ПОИСК"), "служебная строка осталась в ответе: ${reply.text}")
+    }
+
+    /** «Кто такой …» — факт о конкретном предмете: ответ модели сверяем с источниками. */
+    @Test
+    fun entityQuestionIsCheckedAgainstSources() = runBlocking {
+        val net = Net()
+        val env = env(net)
+        val ai = ScriptedAI { req ->
+            if (req.system.contains("JSON")) "Не поняла команду." else "Зимородок — птица."
+        }.also { env.ai = it }
+        env.engine.handle("кто такой зимородок")
+        assertTrue(net.hits.get() > 0, "ответ про конкретный вид даже не проверили")
+        assertTrue(ai.requests.any { it.system.contains("Факты из интернета") }, "материалы до модели не дошли")
     }
 
     /** Человек прямо попросил найти в интернете — не ждём решения модели, приносим материалы сразу. */
