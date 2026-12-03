@@ -72,6 +72,13 @@ class VoiceController(
     private val _lastReply = MutableStateFlow<AssistantReply?>(null)
     val lastReply: StateFlow<AssistantReply?> = _lastReply.asStateFlow()
 
+    /**
+     * Что модель уже написала. Чат показывает ответ по мере генерации — человек видит, что работа
+     * идёт, а не пустой экран на полминуты. Список сообщений в базе при этом не трогаем.
+     */
+    private val _draft = MutableStateFlow("")
+    val draft: StateFlow<String> = _draft.asStateFlow()
+
     /** Микрофон нужен экранному распознаванию — фоновый wake word должен освободить его. */
     private val _uiListening = MutableStateFlow(false)
     val uiListening: StateFlow<Boolean> = _uiListening.asStateFlow()
@@ -356,6 +363,9 @@ class VoiceController(
             return AssistantReply("", endsDialog = true)
         }
         _state.value = VoiceState.Thinking(text)
+        _draft.value = ""
+        val askedAt = System.currentTimeMillis()
+        var firstWords = true
         val willSpeak = speak && settings.value.ttsEnabled
         // Что офлайн-модель уже написала. Куски приходят по мере генерации, поэтому первую фразу
         // Нова произносит через 1–2 секунды, а не после всего ответа.
@@ -401,7 +411,14 @@ class VoiceController(
                             said.append(' ').append(sentence)
                             queue.trySend(sentence)
                         }
-                        _state.value = VoiceState.Speaking(written.toString())
+                        _draft.value = written.toString()
+                        // Видно, за сколько Нова начинает отвечать: жалобы на минуты ожидания проверяются числом.
+                        if (firstWords) {
+                            firstWords = false
+                            ai.nova.core.util.Logger.d("Voice", "первые слова через ${System.currentTimeMillis() - askedAt} мс")
+                        }
+                        // «Говорит» — только когда текст и правда читается вслух.
+                        if (willSpeak) _state.value = VoiceState.Speaking(written.toString())
                     }
                 } ?: run {
                     runCatching { onStop() }
@@ -450,6 +467,8 @@ class VoiceController(
         }
         _state.value = VoiceState.Idle
         _lastReply.value = reply
+        // Ответ уже в истории сообщений — черновик больше не нужен.
+        _draft.value = ""
         if (source != InputSource.TEXT) runCatching { onVoiceReply(reply) }
         if (endedByStopWord) {
             engine.endDialog()

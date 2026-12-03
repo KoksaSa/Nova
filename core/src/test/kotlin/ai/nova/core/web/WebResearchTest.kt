@@ -239,6 +239,48 @@ class WebResearchTest {
         assertTrue(shown.indexOf("Образ жизни") < shown.indexOf("Где встречается"), shown)
     }
 
+    /** Так ответила модель на телефоне, скопировав разметку прошлого ответа: пустые заголовки. */
+    @Test
+    fun пустыеРазделыМоделиУбираются() {
+        val answer = "**Внешний вид.**\n\n**Образ жизни.**\n" +
+            "Небо голубое, потому что свет рассеивается в атмосфере.\n\n" +
+            "**Где встречается.**\n\n**Где встречается.**\n\n" +
+            "Лучше всего это видно в ясный день."
+        val shown = AnswerFormatter.display(answer, emptyList(), ai.nova.core.web.EntityKind.ANIMAL)
+        assertFalse(shown.contains("**Внешний вид.**"), shown)
+        assertFalse(shown.contains("**Где встречается.**"), shown)
+        assertTrue(shown.contains("Небо голубое, потому что свет рассеивается"), shown)
+        assertTrue(shown.contains("Лучше всего это видно"), shown)
+    }
+
+    /** Небо — не животное: чужие теме разделы модель ставит по привычке, их быть не должно. */
+    @Test
+    fun чужиеТемеРазделыМоделиУбираются() {
+        val answer = "Небо голубое из-за рассеяния Рэлея.\n\n" +
+            "Внешний вид.\nГолубой свет рассеивается сильнее других цветов. [изображение: схема рассеяния]\n\n" +
+            "Образ жизни.\nЧем ниже солнце, тем больше света проходит через атмосферу.\n\n" +
+            "Где встречается.\nНебо видно в любом месте на Земле."
+        val shown = AnswerFormatter.display(answer, emptyList(), ai.nova.core.web.EntityKind.UNKNOWN)
+        assertFalse(shown.contains("Внешний вид"), shown)
+        assertFalse(shown.contains("Образ жизни"), shown)
+        assertFalse(shown.contains("изображение"), shown)
+        assertTrue(shown.contains("Голубой свет рассеивается сильнее"), shown)
+        assertTrue(shown.contains("Небо видно в любом месте"), shown)
+    }
+
+    /** В истории разговора модель видит ответ без заголовков: иначе она копирует разметку. */
+    @Test
+    fun вИсторииМоделиОтветБезЗаголовков() {
+        val answer = "**Зимородок** – небольшая птица.\n\n**Внешний вид.** Крыло длиной 7–8 см.\n\n" +
+            "**Где встречается.** По берегам рек."
+        val flat = AnswerFormatter.withoutHeadings(answer)
+        assertFalse(flat.contains("Внешний вид"), flat)
+        assertFalse(flat.contains("Где встречается"), flat)
+        // Название предмета в начале ответа остаётся: без него реплика теряет смысл.
+        assertTrue(flat.contains("**Зимородок** – небольшая птица"), flat)
+        assertTrue(flat.contains("Крыло длиной 7–8 см."), flat)
+    }
+
     /** Так ответила модель на телефоне: абзацы, «по данным Википедии» и ни одного раздела. */
     @Test
     fun настоящийОтветМоделиПриводитсяКРазделам() {

@@ -43,6 +43,68 @@ object AnswerFormatter {
 
     private val NUMBERED = Regex("""^\d+[.)]\s""")
 
+    /** Разметка раздела («**Внешний вид.**») в готовом ответе. */
+    private val BOLD_SECTION = Regex("""\*\*[^*\n]{1,48}\.\*\*\s*""")
+
+    /**
+     * Ответ без разметки разделов — таким его видит модель в истории разговора.
+     * Маленькая модель копирует разметку прошлого ответа и присылает пустые заголовки,
+     * поэтому в контекст заголовки не отдаём: только текст.
+     */
+    fun withoutHeadings(text: String): String = text
+        .replace(BOLD_SECTION, "")
+        .replace(Regex("""\n{3,}"""), "\n\n")
+        .trim()
+
+    /** Заголовок раздела, стоящий отдельным абзацем: «**Внешний вид.**» или «Внешний вид.». */
+    private val BOLD_HEADING = Regex("""^\*{0,2}\s*([^*\n]{1,48}?)\s*\.?\s*\*{0,2}$""")
+
+    /** Все названия разделов справки: по ним узнаём заголовок без разметки. */
+    private val TITLES = setOf(
+        "внешний вид", "внешность", "образ жизни", "образ жизни и питание", "питание", "размножение",
+        "где встречается", "места обитания", "среда обитания", "о чём", "сюжет", "герои",
+        "герои и актёры", "где смотреть или читать", "биография", "чем известен", "где находится",
+        "чем известно", "что это", "значение", "подробности", "интересные факты",
+    )
+
+    /** Название раздела, если абзац — только заголовок; иначе null. */
+    private fun headingOf(block: String): String? {
+        // Жирным выделяют и название предмета («**Зимородок** – птица»), поэтому заголовком считаем
+        // только строку, которая заканчивается точкой внутри разметки: за ней нет продолжения текста.
+        val bold = block.startsWith("**") && block.trimEnd().endsWith("**") && block.contains(".**")
+        if (!bold && !block.trimEnd().endsWith(".")) return null
+        val title = BOLD_HEADING.find(block)?.groupValues?.get(1)?.trim()?.lowercase()?.replace('ё', 'е')
+            ?.removeSuffix(".") ?: return null
+        // Без разметки заголовком считаем только известные разделы: обычное слово с точкой — это текст.
+        if (!bold && title !in TITLES) return null
+        return title
+    }
+
+    /**
+     * Убирает заголовки разделов, которые модель ставит сама: пустые, повторные и чужие теме
+     * («Внешний вид», «Образ жизни» в ответе про небо). Текст под ними остаётся.
+     */
+    private fun dropEmptyHeadings(text: String): String {
+        if (!text.contains('*') && !text.contains(".\n")) return text
+        val blocks = text.split(Regex("""\n\s*\n""")).map { it.trim() }.filter { it.isNotEmpty() }
+        val seen = HashSet<String>()
+        val out = ArrayList<String>(blocks.size)
+        for (block in blocks) {
+            val lines = block.lineSequence().toList()
+            val title = headingOf(lines.first())
+            if (title == null) { out += block; continue }
+            val body = lines.drop(1).joinToString("\n").trim()
+            // Разделы справки расставит laidOut по категории предмета, а не модель по памяти.
+            val keep = body.isNotBlank() && title !in TITLES && seen.add(title)
+            when {
+                keep -> out += block
+                body.isNotBlank() -> out += body
+                else -> Unit
+            }
+        }
+        return out.joinToString("\n\n")
+    }
+
     /** Раздел справки: заголовок и слова, по которым видно, что предложение — про него. */
     private class Section(val title: String, val cues: List<String>)
 
@@ -191,6 +253,9 @@ object AnswerFormatter {
         if (text.isNotEmpty()) text = text.replaceFirstChar { it.uppercase() }
             .replace(Regex("""[ \t]{2,}"""), " ")
             .replace(Regex("""\n{3,}"""), "\n\n")
+        // Маленькая модель копирует разметку прошлого ответа и оставляет пустые заголовки
+        // («**Внешний вид.**» без единого слова) — такой раздел только сбивает с толку.
+        text = dropEmptyHeadings(text)
         // «…к солнцу. Вот ссылки на информацию:» — та же фраза, но внутри абзаца.
         text = text.lineSequence().joinToString("\n") { line ->
             if (line.isBlank()) line

@@ -62,6 +62,7 @@ import ai.nova.app.ui.components.OrbMode
 import ai.nova.app.ui.components.PrimaryButton
 import ai.nova.app.ui.components.SecondaryButton
 import ai.nova.app.ui.components.SpeakingWave
+import ai.nova.app.ui.components.ThinkingPulse
 import ai.nova.app.ui.rememberListenAction
 import ai.nova.app.ui.rememberSystemSpeechDialog
 import ai.nova.app.ui.theme.NovaTheme
@@ -151,6 +152,7 @@ class AssistActivity : ComponentActivity() {
 private fun AssistPanel(c: AppContainer, startRequest: Int, onClose: () -> Unit, onOpenApp: () -> Unit, onUnlock: () -> Unit) {
     val voice by c.voice.state.collectAsStateWithLifecycle()
     val reply by c.voice.lastReply.collectAsStateWithLifecycle()
+    val draft by c.voice.draft.collectAsStateWithLifecycle()
     val settings by c.settings.settings.collectAsStateWithLifecycle()
     val listen = rememberListenAction(c)
     rememberSystemSpeechDialog(c)
@@ -228,16 +230,21 @@ private fun AssistPanel(c: AppContainer, startRequest: Int, onClose: () -> Unit,
                                     sub, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
                                     color = if (mode == OrbMode.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                // Орб здесь маленький: дуга «думаю» в компактном размере не рисуется,
-                                // поэтому живая волна показывает, что Нова работает, — в том числе на блокировке.
-                                if (mode == OrbMode.THINKING || mode == OrbMode.SPEAKING) {
-                                    SpeakingWave(
+                                // Волна означает речь: пока ответ только считается, идут круги «думаю».
+                                when (mode) {
+                                    OrbMode.THINKING -> ThinkingPulse(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        size = 14.dp,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    )
+                                    OrbMode.SPEAKING -> SpeakingWave(
                                         color = MaterialTheme.colorScheme.primary,
                                         height = 12.dp,
                                         barWidth = 2.5.dp,
                                         barGap = 2.5.dp,
                                         modifier = Modifier.padding(top = 6.dp),
                                     )
+                                    else -> Unit
                                 }
                             }
                             IconButton(onClick = onOpenApp, modifier = Modifier.size(36.dp)) {
@@ -254,10 +261,12 @@ private fun AssistPanel(c: AppContainer, startRequest: Int, onClose: () -> Unit,
                                 modifier = Modifier.padding(start = 4.dp, top = 8.dp),
                             )
                         }
-                        // Пока Нова говорит — текст растёт на глазах; после ответа остаётся готовый текст.
+                        // Текст растёт на глазах с первых слов генерации; после ответа остаётся готовый текст.
                         val spoken = (voice as? VoiceState.Speaking)?.text
                         val r = reply
-                        val answer = spoken?.takeIf { it.isNotBlank() } ?: r?.text?.takeIf { answered }
+                        val answer = spoken?.takeIf { it.isNotBlank() }
+                            ?: draft.takeIf { it.isNotBlank() }
+                            ?: r?.text?.takeIf { answered }
                         if (!answer.isNullOrBlank() && heard.isBlank()) {
                             Text(
                                 answer, style = MaterialTheme.typography.bodyMedium,

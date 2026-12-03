@@ -90,6 +90,7 @@ import ai.nova.app.ui.components.PrimaryButton
 import ai.nova.app.ui.components.SecondaryButton
 import ai.nova.app.ui.components.SetupCard
 import ai.nova.app.ui.components.SpeakingWave
+import ai.nova.app.ui.components.ThinkingPulse
 import ai.nova.app.ui.components.UpdateCard
 import ai.nova.app.ui.components.bodySecondaryStyle
 import ai.nova.app.ui.components.captionStyle
@@ -187,14 +188,14 @@ private fun voiceUi(voice: VoiceState, name: String): VoiceUi {
             else -> "Слушаю"
         }
         is VoiceState.Thinking -> "Думаю"
-        is VoiceState.Speaking -> "Отвечаю"
+        is VoiceState.Speaking -> "Говорит"
         is VoiceState.Error -> "Не получилось"
     }
     val status = when (voice) {
         VoiceState.Idle -> "Нажмите на сферу или скажите «$name»"
         is VoiceState.Listening -> voice.hint ?: if (voice.followUp) "Слушаю дальше…" else "Слушаю…"
         is VoiceState.Thinking -> "Думаю…"
-        is VoiceState.Speaking -> "Отвечаю… Скажите «стоп», чтобы прервать"
+        is VoiceState.Speaking -> "Говорю — скажите «стоп», чтобы прервать"
         is VoiceState.Error -> voice.message
     }
     val heard = when (voice) {
@@ -566,6 +567,7 @@ private fun HomeInputBar(onSend: (String) -> Unit) {
 fun ChatScreen(vm: HomeViewModel, onMic: () -> Unit, onBack: () -> Unit, keyboard: Boolean, onOpenRecord: (ai.nova.core.model.RecordType) -> Unit = {}) {
     val voice by vm.voice.collectAsStateWithLifecycle()
     val reply by vm.lastReply.collectAsStateWithLifecycle()
+    val draft by vm.draft.collectAsStateWithLifecycle()
     val history by vm.fullHistory.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val ui = voiceUi(voice, settings.assistantName)
@@ -581,6 +583,15 @@ fun ChatScreen(vm: HomeViewModel, onMic: () -> Unit, onBack: () -> Unit, keyboar
     LaunchedEffect(listState) {
         snapshotFlow { listState.layoutInfo.totalItemsCount to listState.layoutInfo.viewportSize.height }
             .collectLatest { (count, _) -> if (count > 0) listState.scrollToItem(count - 1) }
+    }
+    // Ответ печатается на глазах: держим низ списка, пока человек сам не отлистал вверх.
+    LaunchedEffect(draft) {
+        if (draft.isBlank()) return@LaunchedEffect
+        val info = listState.layoutInfo
+        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: return@LaunchedEffect
+        if (lastVisible >= info.totalItemsCount - 1 && info.totalItemsCount > 0) {
+            listState.scrollToItem(info.totalItemsCount - 1)
+        }
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -602,8 +613,12 @@ fun ChatScreen(vm: HomeViewModel, onMic: () -> Unit, onBack: () -> Unit, keyboar
                     MessageBubble(m.content, m.role == MessageRole.USER, time, fresh = m.id == lastId)
                 }
             }
-            if (ui.stage == VoiceStage.PROCESSING) {
-                item(key = "typing") { SpeakingBubble() }
+            // Пока модель молчит — «думаю», как только пошёл текст — он печатается в пузыре на глазах.
+            if (ui.stage == VoiceStage.PROCESSING && draft.isBlank()) {
+                item(key = "thinking") { ThinkingBubble() }
+            }
+            if (draft.isNotBlank() && (ui.stage == VoiceStage.PROCESSING || ui.stage == VoiceStage.ANSWERING)) {
+                item(key = "live-answer") { LiveAnswerBubble(draft, reading = ui.stage == VoiceStage.ANSWERING) }
             }
             reply?.let { r ->
                 val created = r.outcomes.mapNotNull { it.record }.firstOrNull()
@@ -949,11 +964,41 @@ private fun ProductCards(products: List<ai.nova.core.shopping.ShoppingProduct>) 
 }
 
 /**
- * Ответ готовится, но Нова не печатает, а говорит: в пузыре бежит звуковая волна.
- * Точки выглядели как «набирает текст» и путали — ответ приходит голосом.
+ * Ответ печатается на глазах, как набранный: текст растёт в пузыре, а волна рядом означает,
+ * что Нова его уже читает вслух. Так видно и работу, и речь — без слов «думаю» и «говорю».
  */
 @Composable
-private fun SpeakingBubble() {
+private fun LiveAnswerBubble(text: String, reading: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = NovaSpace.screen, vertical = NovaSpace.xs),
+        horizontalArrangement = Arrangement.Start,
+    ) {
+        Column(horizontalAlignment = Alignment.Start) {
+            MarkdownText(
+                text,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.widthIn(max = 320.dp)
+                    .clip(RoundedCornerShape(NovaRadius.bubble, NovaRadius.bubble, NovaRadius.bubble, 6.dp))
+                    .background(groupColor())
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+            if (reading) {
+                SpeakingWave(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    height = 12.dp,
+                    modifier = Modifier.padding(start = 14.dp, top = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Нова думает: ответ ещё считается, текста нет — в пузыре идут круги, без слов.
+ * Волна здесь врала: она означала «говорит», хотя человек слышал тишину.
+ */
+@Composable
+private fun ThinkingBubble() {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = NovaSpace.screen, vertical = NovaSpace.xs),
         horizontalArrangement = Arrangement.Start,
@@ -965,9 +1010,9 @@ private fun SpeakingBubble() {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SpeakingWave(color = MaterialTheme.colorScheme.onSurfaceVariant, height = 16.dp)
+            ThinkingPulse(color = MaterialTheme.colorScheme.onSurfaceVariant, size = 16.dp)
             Text(
-                "говорит…",
+                "думаю…",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

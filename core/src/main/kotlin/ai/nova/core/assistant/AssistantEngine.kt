@@ -510,7 +510,10 @@ class AssistantEngine(
                     ChatMessage(
                         if (it.role == MessageRole.USER) ChatMessage.Role.USER else ChatMessage.Role.ASSISTANT,
                         // Ссылки и блок «Источники» модели не нужны: они занимают контекст и путают ответ.
-                        ai.nova.core.web.CitationManager.strip(MessageLinks.strip(it.content)),
+                        // Разметку разделов тоже убираем: модель копирует её и оставляет пустые заголовки.
+                        ai.nova.core.web.AnswerFormatter.withoutHeadings(
+                            ai.nova.core.web.CitationManager.strip(MessageLinks.strip(it.content)),
+                        ),
                     )
                 }
                 .filter { it.content.isNotBlank() }
