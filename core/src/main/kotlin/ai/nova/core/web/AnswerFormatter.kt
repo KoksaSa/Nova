@@ -39,6 +39,28 @@ object AnswerFormatter {
 
     /** «Согласно материалам, зимородок…» / «По материалам …» — слово в слово из промпта, человеку не нужно. */
     private val MATERIALS_TAIL = Regex("""(?iu)(?:^|(?<=[.!?]\s))(?:согласно|по)\s+материалам\s*[,:]?\s*""")
+
+    /** Комментарий в квадратных скобках: модель так помечает свои домыслы, человеку он не нужен. */
+    private val BRACKET_NOTE = Regex("""\s*\[[^\[\]]{3,400}]""")
+
+    /** Ласковые обращения персонажа: в ответе по источникам это шум. */
+    private const val ADDRESS =
+        """(?:золотце|солнышко|солнце\s+моё|мой\s+хороший|моя\s+хорошая|дорогая|дорогой|родная|родной|милая|милый)"""
+
+    /** «Золотце, солнышко моё, тебе сегодня расскажу…» — обращение в начале ответа. */
+    private val ADDRESS_LEAD = Regex(
+        "(?iu)^(?:$ADDRESS(?:[\\s,]+(?:$ADDRESS|моё|мой|моя)){0,2}[\\s,]*[,!—–-]\\s*){1,2}",
+    )
+
+    /** «Золотце, тебе интересно?» в конце ответа — вопрос ради вопроса. */
+    private val ADDRESS_TAIL = Regex(
+        "(?iu)(?:^|(?<=[.!?…]\\s))$ADDRESS[^.!?…]{0,60}[.!?…]\\s*$",
+    )
+
+    /** «По данным Википедии, …» — модель ссылается на источник в тексте; ссылки и так под ответом. */
+    private val ATTRIBUTION = Regex(
+        """(?iu)(?:^|(?<=[.!?]\s))(?:по\s+(?:данным|информации|сведениям)\s+(?:[а-яё]{3,20}|[«"][^»"]{3,40}[»"])\s*[,:]?|как\s+(?:сообщает|пишет)\s+[а-яё]{3,20}\s*[,:]?)\s*""",
+    )
     private val TERM_DASH = Regex("""^([^—–]{2,40}?)\s*[—–]\s""")
 
     /**
@@ -64,7 +86,12 @@ object AnswerFormatter {
             .filterNot { line -> URL.containsMatchIn(line) && line.trim().length < 200 || LINK_LINE.containsMatchIn(line) }
             .joinToString("\n")
         // «Согласно материалам, …» — служебная фраза для человека звучит как робот.
-        text = text.replace(MATERIALS_TAIL, "")
+        // Модель иногда ставит комментарий в скобках: «… на Netflix. [Он разворачивается в городке…]».
+        text = text.replace(BRACKET_NOTE, "")
+        text = text.replace(MATERIALS_TAIL, "").replace(ATTRIBUTION, "")
+        // Обращения персонажа («Золотце, солнышко моё, …») в ответе по источникам лишние: это факты.
+        text = text.replace(ADDRESS_LEAD, "").replace(ADDRESS_TAIL, "")
+        if (text.isNotEmpty()) text = text.replaceFirstChar { it.uppercase() }
             .replace(Regex("""[ \t]{2,}"""), " ")
             .replace(Regex("""\n{3,}"""), "\n\n")
         // «…к солнцу. Вот ссылки на информацию:» — та же фраза, но внутри абзаца.
@@ -72,7 +99,23 @@ object AnswerFormatter {
             if (line.isBlank()) line
             else SENTENCE.split(line).filterNot { LINK_ONLY.containsMatchIn(it) }.joinToString(" ").trim()
         }
-        return dedupe(text).trim()
+        return dedupe(singleHeadings(text)).trim()
+    }
+
+    /** Заголовок раздела: «Внешний вид.», «Где встречается.» — модель любит повторять его дважды. */
+    private val LEAD_HEADING = Regex(
+        """(?iu)^(внешний\s+вид|образ\s+жизни(?:\s+и\s+питание)?|где\s+встречается|о\s+чём|герои(?:\s+и\s+актёры)?|""" +
+            """что\s+это|подробности|значение|питание|размножение|интересные\s+факты)\.\s*""",
+    )
+
+    /** Один заголовок на ответ: второй такой же убираем, текст под ним оставляем. */
+    private fun singleHeadings(text: String): String {
+        val seen = HashSet<String>()
+        return text.lineSequence().joinToString("\n") { line ->
+            val heading = LEAD_HEADING.find(line) ?: return@joinToString line
+            val name = heading.groupValues[1].lowercase().replace(Regex("""\s+"""), " ")
+            if (seen.add(name)) line else line.removeRange(heading.range).trim()
+        }
     }
 
     /** Одинаковые предложения и строки остаются один раз: маленькая модель любит повторяться. */
@@ -90,7 +133,21 @@ object AnswerFormatter {
     private fun keep(sentence: String, seen: MutableSet<String>): Boolean {
         val key = sentence.lowercase().replace(Regex("""[^\p{L}\p{N} ]"""), "").replace(Regex("""\s+"""), " ").trim()
         if (key.length < 15) return true
-        return seen.add(key)
+        // Повторяемость сравниваем только с тем, что осталось в ответе: отброшенное не должно
+        // тянуть за собой следующие предложения, иначе от ответа не остаётся ничего.
+        if (key in seen) return false
+        // Маленькая модель повторяет мысль другими словами: «Сериал рассказывает о жизни семьи,
+        // живущей в городке» и «Сериал рассказывает о жизни семьи в городке» — это одно и то же.
+        val stems = ai.nova.core.nlp.TextAnalysis.stems(key).toSet()
+        if (stems.size < 3) return true
+        for (other in seen) {
+            val otherStems = ai.nova.core.nlp.TextAnalysis.stems(other).toSet()
+            if (otherStems.size < 3) continue
+            val shared = stems.count { it in otherStems }.toDouble()
+            if (shared / minOf(stems.size, otherStems.size) >= 0.75) return false
+        }
+        seen.add(key)
+        return true
     }
 
     /**

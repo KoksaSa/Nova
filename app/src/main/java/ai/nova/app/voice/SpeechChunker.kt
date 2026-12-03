@@ -47,7 +47,8 @@ object SpeechChunker {
         if (saidWords.isEmpty()) return answer
         for (k in minOf(saidWords.size, 12) downTo 1) {
             val tail = saidWords.takeLast(k).map(::word)
-            for (i in 0..answerWords.size - k) {
+            // Ищем последнее совпадение: ответы повторяются, и раннее вхождение съедало уже сказанное.
+            for (i in answerWords.size - k downTo 0) {
                 if ((0 until k).all { word(answerWords[i + it]) == tail[it] }) {
                     return answerWords.drop(i + k).joinToString(" ")
                 }

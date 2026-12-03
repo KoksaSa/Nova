@@ -235,4 +235,26 @@ class WebResearchTest {
         assertFalse(research.found)
         assertTrue(research.notes.isNotEmpty())
     }
+
+    /** Ответ из похожих предложений не должен схлопываться в пустоту: первое остаётся всегда. */
+    @Test
+    fun повторяющиесяПредложенияНеОбнуляютОтвет() {
+        val answer = "Турецкий сериал Зимородок рассказывает о семье Кёклюдже. " +
+            "Турецкий сериал Зимородок рассказывает о семье Кёклюдже и их жизни. " +
+            "Сериал Зимородок рассказывает о семье Кёклюдже, о её жизни и проблемах."
+        val shown = AnswerFormatter.display(answer, emptyList())
+        assertTrue(shown.contains("Зимородок"), "ответ исчез после чистки повторов: «$shown»")
+        assertTrue(shown.length >= 40, "от ответа остался огрызок: «$shown»")
+    }
+
+    /** Обращение персонажа в ответе по источникам не остаётся: это факты, а не болтовня. */
+    @Test
+    fun убираетОбращениеПерсонажа() {
+        val answer = "Золотце, солнышко моё, тебе сегодня расскажу про зимородка. " +
+            "Зимородок ловит рыбу, ныряя в воду. Золотце, тебе интересно?"
+        val shown = AnswerFormatter.display(answer, emptyList())
+        assertFalse(shown.contains("Золотце"), "обращение осталось: $shown")
+        assertFalse(shown.contains("солнышко"), "обращение осталось: $shown")
+        assertTrue(shown.contains("Зимородок"), "содержание потерялось: $shown")
+    }
 }

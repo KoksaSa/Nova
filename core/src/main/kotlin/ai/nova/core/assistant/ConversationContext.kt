@@ -44,6 +44,11 @@ class ConversationContext(
     private val recentRecords = ArrayDeque<RecordRef>()
     var focus: RecordRef? = null; private set
     var topic: String? = null
+    /**
+     * О чём именно был ответ: предмет и его категория («зимородок», птица). Нужно, чтобы «а какие
+     * у него особенности» продолжали ту же тему, а не искали заново по всему интернету.
+     */
+    var topicEntity: ai.nova.core.web.Entity? = null
     var pendingConfirmation: PendingConfirmation? = null
     var pendingChoice: PendingChoice? = null
     /** Идёт голосовой разговор: реплики звучат без обращения по имени. */
@@ -98,7 +103,7 @@ class ConversationContext(
     fun reset() {
         conversationId = Ids.newId()
         turns.clear(); recentRecords.clear()
-        focus = null; topic = null
+        focus = null; topic = null; topicEntity = null
         pendingConfirmation = null; pendingChoice = null; pendingSlot = null
         lastCreated = null
         lastListAdded = emptyList()
