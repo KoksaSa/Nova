@@ -23,8 +23,10 @@ object AnswerFormatter {
      * маленькая модель просит их в промпте, но почти никогда не ставит сама.
      */
     fun structure(text: String, kind: EntityKind? = null): String {
-        if (text.isBlank() || text.contains("**") || text.contains('\n')) return text
-        val sentences = SENTENCE.split(text).map { it.trim() }.filter { it.isNotEmpty() }
+        if (text.isBlank() || text.contains("**") || isList(text)) return text
+        // Абзацы от прошлой разметки («определение» отдельной строкой) не мешают разложить ответ по разделам.
+        val flat = text.replace(Regex("""\s*\n\s*"""), " ").trim()
+        val sentences = SENTENCE.split(flat).map { it.trim() }.filter { it.isNotEmpty() }
         if (sentences.size < 3) return text
         val head = boldTerm(sentences.first())
         val sections = laidOut(sentences.drop(1), kind)
@@ -32,6 +34,14 @@ object AnswerFormatter {
         val rest = sentences.drop(1).chunked(2).joinToString("\n\n") { it.joinToString(" ") }
         return "$head\n\n$rest"
     }
+
+    /** Список, который модель расставила сама: пункты и нумерацию не переформатируем. */
+    private fun isList(text: String): Boolean = text.lineSequence().any { line ->
+        val t = line.trimStart()
+        t.startsWith("- ") || t.startsWith("• ") || t.startsWith("* ") || NUMBERED.containsMatchIn(t)
+    }
+
+    private val NUMBERED = Regex("""^\d+[.)]\s""")
 
     /** Раздел справки: заголовок и слова, по которым видно, что предложение — про него. */
     private class Section(val title: String, val cues: List<String>)
@@ -47,13 +57,21 @@ object AnswerFormatter {
         var last: Section? = null
         for (sentence in sentences) {
             val t = sentence.lowercase().replace('ё', 'е')
-            val section = plan.firstOrNull { s -> s.cues.any { t.contains(it) } } ?: last ?: plan.first()
+            // Раздел выбираем по самому раннему слову-подсказке: «Селится по берегам рек, где ловит рыбу» —
+            // это про места обитания, хотя еда упомянута тоже.
+            val section = plan
+                .map { s -> s to s.cues.map { c -> t.indexOf(c) }.filter { it >= 0 }.minOrNull() }
+                .filter { it.second != null }
+                .minByOrNull { it.second!! }
+                ?.first ?: last ?: plan.first()
             buckets.getOrPut(section) { ArrayList() } += sentence
             last = section
         }
         val filled = plan.mapNotNull { s -> buckets[s]?.let { s to it } }
         if (filled.isEmpty()) return null
-        return filled.joinToString("\n\n") { (s, list) -> "**${s.title}.** " + list.joinToString(" ") }
+        return filled.joinToString("\n\n") { (s, list) ->
+            "**${s.title}.** " + list.joinToString(" ").replaceFirstChar { it.uppercase() }
+        }
     }
 
     /** Разделы справки для категории предмета: у сериала нет «образа жизни», у птицы — «актёров». */
@@ -164,6 +182,10 @@ object AnswerFormatter {
         // Модель иногда ставит комментарий в скобках: «… на Netflix. [Он разворачивается в городке…]».
         text = text.replace(BRACKET_NOTE, "")
         text = text.replace(MATERIALS_TAIL, "").replace(ATTRIBUTION, "")
+        // Та же фраза в начале абзаца: «…\n\nПо данным Википедии, зимородок…» — `^` без MULTILINE
+        // видит только начало всего текста, поэтому строки чистим по отдельности.
+        text = text.lineSequence()
+            .joinToString("\n") { line -> ATTRIBUTION.replace(MATERIALS_TAIL.replace(line, ""), "") }
         // Обращения персонажа («Золотце, солнышко моё, …») в ответе по источникам лишние: это факты.
         text = text.replace(ADDRESS_LEAD, "").replace(ADDRESS_TAIL, "")
         if (text.isNotEmpty()) text = text.replaceFirstChar { it.uppercase() }
