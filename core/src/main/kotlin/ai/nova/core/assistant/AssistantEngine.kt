@@ -632,8 +632,9 @@ class AssistantEngine(
         // «А какие у него особенности» ищется по названию предмета, а не по местоимению.
         val subject = if (entity.fromContext && entity.name.isNotBlank()) entity.name else text
         val research = wantsResearch(text, cfg)
-        // Ответ-черновик вслух не читаем, если его ещё могут переписать после проверки.
-        val mayStream = !research && !needsFacts(text)
+        // Черновик модели и есть ответ: переписывать его после проверки больше нечем, поэтому
+        // говорим сразу, по мере генерации, — иначе человек ждёт молчания в полминуты.
+        val mayStream = !research
 
         val cache = HashMap<String, Lookup>()
         suspend fun look(query: String): Lookup {
@@ -660,18 +661,6 @@ class AssistantEngine(
             out = if (found == null) stripSearchRequest(out) else askIt(asked, found) ?: stripSearchRequest(out)
         } else if (asked != null) {
             out = stripSearchRequest(out)
-        }
-        // Факт о конкретном предмете: маленькая модель отвечает уверенно и неправильно — сверяем.
-        val needsCheck = out != null && found?.sources.isNullOrEmpty() &&
-            cfg.webMode == ai.nova.core.web.WebMode.AUTO && needsFacts(text) &&
-            (!worldOnly || looksLikeWorldQuestion(text))
-        if (needsCheck) {
-            val searched = look(subject)
-            clarify(searched)?.let { return TurnAnswer(null, null, it) }
-            if (!searched.research?.sources.isNullOrEmpty()) {
-                found = searched.research
-                out = askIt(text, found) ?: out
-            }
         }
         // «Не знаю» — не ответ: сначала пробуем интернет, и только потом сдаёмся.
         if (out == null || looksLikeRefusal(out) || looksUnsure(out)) {
@@ -907,15 +896,11 @@ class AssistantEngine(
     private fun wantsResearch(text: String, cfg: AssistantSettings): Boolean {
         if (cfg.webMode == ai.nova.core.web.WebMode.OFF) return false
         if (cfg.webMode == ai.nova.core.web.WebMode.RESEARCH) return true
-        return RESEARCH_HINT.containsMatchIn(RuTokenizer.normalize(text))
+        val t = RuTokenizer.normalize(text)
+        // Прямая просьба и вопросы, где ответ по памяти устарел в любом случае: версии, курсы, цены,
+        // расписания, новости. Остальное модель отвечает сама, а поиск — только если она не уверена.
+        return RESEARCH_HINT.containsMatchIn(t) || FRESH_FACTS.containsMatchIn(t)
     }
-
-    /**
-     * Вопрос о конкретном предмете, человеке или месте: «кто такой зимородок», «что такое МКС».
-     * На такие вопросы маленькая модель отвечает уверенно и неправильно, поэтому ответ проверяем
-     * по источникам — но только после того, как она ответила сама.
-     */
-    private fun needsFacts(text: String): Boolean = FACT_QUESTION.containsMatchIn(text)
 
     /** Ответ без служебной строки «ПОИСК: …»: если кроме неё ничего нет — null, ответа нет. */
     private fun stripSearchRequest(answer: String?): String? =
@@ -2497,11 +2482,11 @@ class AssistantEngine(
         private const val EXTRA_SOURCES = 2
         /** Энциклопедическую статью берём вступлением: дальше идут легенды карт и мелочи. */
         private const val ENCYCLOPEDIA_CHARS = 600
-        /** Вопрос о конкретном предмете — ответ стоит проверить по источникам. */
-        private val FACT_QUESTION = Regex(
-            """(?iu)(?:^|[\s,.])(?:кто\s+(?:такой|такая|такие|это)|что\s+(?:это\s+)?такое|что\s+за|""" +
-                """что\s+(?:ты\s+)?знаешь\s+(?:о|об)|расскажи(?:те)?\s+(?:про|об?)|""" +
-                """где\s+находится|в\s+каком\s+году|сколько\s+лет|из\s+чего\s+состоит)""",
+        /** Вопрос, ответ на который меняется каждый день: по памяти тут отвечать нельзя. */
+        private val FRESH_FACTS = Regex(
+            """(?iu)(?:последн(?:яя|ий|ее|ие)\s+(?:верси|обновлени|новост)|свеж(?:ая|ие|ую)\s+(?:верси|данн)|""" +
+                """курс\s+(?:доллара|евро|валют|рубл|битко)|цены?\s+на|сколько\s+(?:сейчас\s+)?стоит|""" +
+                """расписани|последние\s+новости|новости\s+за|кто\s+выиграл|счёт\s+матча|результат\s+матча)""",
         )
         /** Явная просьба проверить: поиск уместен сразу, не дожидаясь решения модели. */
         private val RESEARCH_HINT = Regex(

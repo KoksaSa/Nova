@@ -72,16 +72,46 @@ class WebPriorityTest {
         assertTrue(!reply.text.contains("ПОИСК"), "служебная строка осталась в ответе: ${reply.text}")
     }
 
-    /** «Кто такой …» — факт о конкретном предмете: ответ модели сверяем с источниками. */
+    /**
+     * «Кто такой …» — модель отвечает сама: сверка по источникам на каждый такой вопрос стоила
+     * человеку полуминуты ожидания. Проверка осталась там, где она нужна, — в режиме «С проверкой».
+     */
     @Test
-    fun entityQuestionIsCheckedAgainstSources() = runBlocking {
+    fun entityQuestionIsAnsweredByModelItself() = runBlocking {
         val net = Net()
         val env = env(net)
         val ai = ScriptedAI { req ->
-            if (req.system.contains("JSON")) "Не поняла команду." else "Зимородок — птица."
+            if (req.system.contains("JSON")) "Не поняла команду." else "Зимородок — небольшая яркая птица."
+        }.also { env.ai = it }
+        val reply = env.engine.handle("кто такой зимородок")
+        assertEquals(0, net.hits.get(), "на обычный вопрос о мире снова ушли в интернет")
+        assertTrue(reply.text.contains("яркая птица"), "ответ модели потерялся: ${reply.text}")
+    }
+
+    /** В режиме «С проверкой» тот же вопрос идёт с источниками: это осознанный выбор человека. */
+    @Test
+    fun entityQuestionIsCheckedInResearchMode() = runBlocking {
+        val net = Net()
+        val env = env(net)
+        env.settings = AssistantSettings(useAI = true, webMode = WebMode.RESEARCH)
+        val ai = ScriptedAI { req ->
+            if (req.system.contains("JSON")) "Не поняла команду." else "Зимородок — небольшая яркая птица."
         }.also { env.ai = it }
         env.engine.handle("кто такой зимородок")
-        assertTrue(net.hits.get() > 0, "ответ про конкретный вид даже не проверили")
+        assertTrue(net.hits.get() > 0, "режим с проверкой не сходил в интернет")
+        assertTrue(ai.requests.any { it.system.contains("Факты из интернета") }, "материалы до модели не дошли")
+    }
+
+    /** Свежие данные по памяти не отвечают: версии, курсы, цены и расписания ищутся сразу. */
+    @Test
+    fun freshDataQuestionsAreSearched() = runBlocking {
+        val net = Net()
+        val env = env(net)
+        val ai = ScriptedAI { req ->
+            if (req.system.contains("JSON")) "Не поняла команду." else "Последняя версия — из материалов."
+        }.also { env.ai = it }
+        env.engine.handle("какая последняя версия Windows")
+        assertTrue(net.hits.get() > 0, "вопрос о свежей версии остался без поиска")
         assertTrue(ai.requests.any { it.system.contains("Факты из интернета") }, "материалы до модели не дошли")
     }
 
