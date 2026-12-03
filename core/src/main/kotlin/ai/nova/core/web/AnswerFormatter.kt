@@ -7,9 +7,20 @@ package ai.nova.core.web
  * остаётся чистым, а список источников приклеивается только к тому, что показывается.
  */
 object AnswerFormatter {
-    /** Что видно под ответом: сам ответ и ссылки на использованные страницы. */
-    fun display(answer: String, sources: List<WebSource>, kind: EntityKind? = null): String {
-        val clean = structure(tidy(answer), kind)
+    /**
+     * Что видно под ответом: сам ответ и ссылки на использованные страницы.
+     *
+     * [shape] — что именно спросили. Рассказ о предмете раскладываем по разделам справки, а дату,
+     * число или версию — нет: на конкретный вопрос человек ждёт конкретный ответ, а не статью.
+     */
+    fun display(
+        answer: String,
+        sources: List<WebSource>,
+        kind: EntityKind? = null,
+        shape: ai.nova.core.nlp.AnswerShape? = null,
+    ): String {
+        val text = tidy(answer)
+        val clean = if (shape == null || shape.wantsSections) structure(text, kind) else text
         val block = CitationManager.block(sources)
         return if (block.isEmpty()) clean else clean + "\n\n" + block
     }
@@ -34,6 +45,27 @@ object AnswerFormatter {
         val rest = sentences.drop(1).chunked(2).joinToString("\n\n") { it.joinToString(" ") }
         return "$head\n\n$rest"
     }
+
+    /**
+     * Повтор списка: пункты названы с маркерами, а ниже те же слова идут подряд без разметки.
+     * Такой повтор человек читает как сбой и второй раз список не нужен.
+     */
+    private fun dropRepeatedItems(text: String): String {
+        val items = text.lineSequence().map { it.trim() }.filter { isBullet(it) }.map { itemText(it) }.toSet()
+        if (items.isEmpty()) return text
+        return text.lineSequence().filterNot { line ->
+            val t = line.trim()
+            t.length in 2..60 && !isBullet(t) && itemText(t) in items
+        }.joinToString("\n")
+    }
+
+    private fun isBullet(line: String): Boolean =
+        line.startsWith("•") || line.startsWith("- ") || line.startsWith("* ") || NUMBERED.containsMatchIn(line)
+
+    private fun itemText(line: String): String = line
+        .removePrefix("•").removePrefix("* ").removePrefix("- ")
+        .replaceFirst(NUMBERED, "")
+        .trim().trimEnd('.', ',', ';').lowercase()
 
     /** Список, который модель расставила сама: пункты и нумерацию не переформатируем. */
     private fun isList(text: String): Boolean = text.lineSequence().any { line ->
@@ -192,6 +224,18 @@ object AnswerFormatter {
         return "**$term**" + sentence.removePrefix(raw)
     }
 
+    /** Пустое вступление в начале ответа: «Конечно.», «Отличный вопрос!», «Давай разберёмся с этим». */
+    private val FILLER_LEAD = Regex(
+        "^(?iu)\\s*(?:конечно|разумеется|хорошо|отлично|замечательно|интересный вопрос|отличный вопрос|" +
+            "давай(?:те)?\\s+разбер(?:е|ё)мся(?:\\s+с\\s+этим(?:\\s+вопросом)?)?|давай(?:те)?\\s+поговорим|" +
+            // Приветствие перед ответом: человек задал вопрос, а не поздоровался с ассистентом.
+            "привет|приветствую|здравствуй(?:те)?|добрый\\s+(?:день|вечер)|доброе\\s+утро|" +
+            // «Солнышко моё, я тут, готова помогать» — приветствие вместо ответа.
+            "я\\s+тут|(?:я\\s+)?(?:готова|готов)\\s+помогать|чем\\s+могу\\s+помочь|слушаю(?:\\s+(?:вас|тебя))?|" +
+            "всегда\\s+(?:рада|рад)\\s+помочь)" +
+            "\\s*[,.!?:—-]\\s*",
+    )
+
     /** «Согласно материалам, зимородок…» / «По материалам …» — слово в слово из промпта, человеку не нужно. */
     private val MATERIALS_TAIL = Regex("""(?iu)(?:^|(?<=[.!?]\s))(?:согласно|по)\s+материалам\s*[,:]?\s*""")
 
@@ -235,6 +279,13 @@ object AnswerFormatter {
     fun tidy(answer: String): String {
         var text = CitationManager.strip(answer).trim()
         if (text.isEmpty()) return text
+        // «Золотце, привет!», «Конечно!», «Давай разберёмся с этим вопросом» — модель тянет время,
+        // а человек ждёт ответ. Обращение может стоять перед вступлением, поэтому снимаем по кругу.
+        repeat(3) {
+            val before = text
+            text = ADDRESS_LEAD.replace(FILLER_LEAD.replace(text, ""), "")
+            if (text == before) return@repeat
+        }
         text = MD_LINK.replace(text, "$1").replace(BROKEN_LINK, "$1")
         // Строка целиком про ссылку («Вот ссылки: https://…») не нужна: список источников приложим ниже.
         text = text.lineSequence()
@@ -249,10 +300,12 @@ object AnswerFormatter {
         text = text.lineSequence()
             .joinToString("\n") { line -> ATTRIBUTION.replace(MATERIALS_TAIL.replace(line, ""), "") }
         // Обращения персонажа («Золотце, солнышко моё, …») в ответе по источникам лишние: это факты.
-        text = text.replace(ADDRESS_LEAD, "").replace(ADDRESS_TAIL, "")
+        text = text.replace(ADDRESS_TAIL, "")
         if (text.isNotEmpty()) text = text.replaceFirstChar { it.uppercase() }
             .replace(Regex("""[ \t]{2,}"""), " ")
             .replace(Regex("""\n{3,}"""), "\n\n")
+        // Список модель иногда повторяет второй раз без разметки: пункты уже названы выше.
+        text = dropRepeatedItems(text)
         // Маленькая модель копирует разметку прошлого ответа и оставляет пустые заголовки
         // («**Внешний вид.**» без единого слова) — такой раздел только сбивает с толку.
         text = dropEmptyHeadings(text)

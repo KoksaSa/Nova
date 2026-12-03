@@ -128,6 +128,45 @@ class WebPriorityTest {
         assertTrue(ai.requests.any { it.system.contains("Факты из интернета") }, "материалы до модели не дошли")
     }
 
+    /**
+     * «Что ты сейчас делаешь?» — разговор, а не запрос свежих данных: слово «сейчас» само по себе
+     * не повод идти в интернет. Иначе каждая болтовня стоила бы человеку лишних секунд.
+     */
+    @Test
+    fun chatWithNowWordStaysOffline() = runBlocking {
+        val net = Net()
+        val env = env(net)
+        val ai = ScriptedAI { req ->
+            if (req.system.contains("JSON")) "Не поняла команду." else "Слушаю тебя и жду вопроса."
+        }.also { env.ai = it }
+        env.engine.handle("что ты сейчас делаешь")
+        assertEquals(0, net.hits.get(), "разговорный вопрос ушёл в интернет")
+    }
+
+    /** Даты модель путает, поэтому вопрос «когда» проверяется по источникам, а не по памяти. */
+    @Test
+    fun dateQuestionIsChecked() = runBlocking {
+        val net = Net()
+        val env = env(net)
+        val ai = ScriptedAI { req ->
+            if (req.system.contains("JSON")) "Не поняла команду." else "Windows 11 вышла 5 октября 2021 года."
+        }.also { env.ai = it }
+        env.engine.handle("когда вышла Windows 11")
+        assertTrue(net.hits.get() > 0, "дата осталась без проверки")
+    }
+
+    /** А «последняя» в вопросе о факте — повод проверить, даже если шаблон поиска не совпал. */
+    @Test
+    fun latestVersionOfDeviceIsSearched() = runBlocking {
+        val net = Net()
+        val env = env(net)
+        val ai = ScriptedAI { req ->
+            if (req.system.contains("JSON")) "Не поняла команду." else "Актуальная версия — из материалов."
+        }.also { env.ai = it }
+        env.engine.handle("какая самая свежая версия Android")
+        assertTrue(net.hits.get() > 0, "вопрос о свежей версии остался без поиска")
+    }
+
     /** Режим «без интернета»: поиск выключен, даже если модель просит. */
     @Test
     fun offlineModeNeverSearches() = runBlocking {
