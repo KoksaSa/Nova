@@ -89,6 +89,7 @@ import ai.nova.desktop.voice.SpeechOutput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.system.exitProcess
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
@@ -636,11 +637,22 @@ private fun AboutSection(c: DesktopContainer, s: DesktopSettings.Values) {
                     UpdateChecker.State.Idle -> "Проверяю обновления раз в день при запуске."
                     UpdateChecker.State.Checking -> "Проверяю…"
                     UpdateChecker.State.UpToDate -> "Установлена последняя версия."
-                    is UpdateChecker.State.Available -> "Вышла версия ${u.version}. Установщик ставится поверх — записи и настройки сохранятся."
+                    is UpdateChecker.State.Available -> "Вышла версия ${u.version}. Нажмите «Обновить» — сама скачает, поставит поверх и перезапустится. Записи и настройки сохранятся."
+                    is UpdateChecker.State.Downloading -> "Скачиваю обновление ${u.version}: ${(u.progress * 100).toInt()}%"
+                    is UpdateChecker.State.Installing -> "Устанавливаю ${u.version}. Нова закроется и откроется уже обновлённой."
                     is UpdateChecker.State.Failed -> u.message
                 },
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp),
             )
+            // Контрольная сумма сборки: меняется в каждом релизе. Именно её сверяют с SHA256SUMS.txt из релиза.
+            val code = remember { ai.nova.desktop.DesktopInstaller.codeDigest() }
+            if (code != null) {
+                Text(
+                    "Контрольная сумма сборки (SHA-256 файла ${code.second}): ${code.first}",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
             if (update is UpdateChecker.State.Available) {
                 Text(
                     "Если после установки версия наверху не изменилась — запущена другая копия Нова. " +
@@ -651,7 +663,16 @@ private fun AboutSection(c: DesktopContainer, s: DesktopSettings.Values) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 12.dp)) {
                 (update as? UpdateChecker.State.Available)?.let { u ->
-                    AccentButton("Скачать ${u.version}", { openUrl(u.url) }, icon = Icons.Rounded.Download)
+                    // Один клик: скачать → сверить SHA-256 → поставить → вернуться. Ничего не нужно искать руками.
+                    AccentButton("Обновить до ${u.version}", {
+                        scope.launch {
+                            c.updates.install {
+                                runCatching { c.close() }
+                                exitProcess(0)
+                            }
+                        }
+                    }, icon = Icons.Rounded.SystemUpdate)
+                    GhostButton("Установщик", { openUrl(u.url) }, icon = Icons.Rounded.Download)
                 }
                 GhostButton("Проверить обновления", { scope.launch { c.updates.check() } }, icon = Icons.Rounded.SystemUpdate, enabled = update !is UpdateChecker.State.Checking)
                 GhostButton(

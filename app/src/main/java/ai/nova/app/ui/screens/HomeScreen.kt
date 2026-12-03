@@ -3,10 +3,6 @@ package ai.nova.app.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -93,6 +89,7 @@ import ai.nova.app.ui.components.MarkdownText
 import ai.nova.app.ui.components.PrimaryButton
 import ai.nova.app.ui.components.SecondaryButton
 import ai.nova.app.ui.components.SetupCard
+import ai.nova.app.ui.components.SpeakingWave
 import ai.nova.app.ui.components.UpdateCard
 import ai.nova.app.ui.components.bodySecondaryStyle
 import ai.nova.app.ui.components.captionStyle
@@ -606,7 +603,7 @@ fun ChatScreen(vm: HomeViewModel, onMic: () -> Unit, onBack: () -> Unit, keyboar
                 }
             }
             if (ui.stage == VoiceStage.PROCESSING) {
-                item(key = "typing") { TypingBubble() }
+                item(key = "typing") { SpeakingBubble() }
             }
             reply?.let { r ->
                 val created = r.outcomes.mapNotNull { it.record }.firstOrNull()
@@ -951,10 +948,12 @@ private fun ProductCards(products: List<ai.nova.core.shopping.ShoppingProduct>) 
     }
 }
 
-/** Ответ готовится: три точки вместо пустого места. */
+/**
+ * Ответ готовится, но Нова не печатает, а говорит: в пузыре бежит звуковая волна.
+ * Точки выглядели как «набирает текст» и путали — ответ приходит голосом.
+ */
 @Composable
-private fun TypingBubble() {
-    val transition = rememberInfiniteTransition(label = "typing")
+private fun SpeakingBubble() {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = NovaSpace.screen, vertical = NovaSpace.xs),
         horizontalArrangement = Arrangement.Start,
@@ -963,18 +962,15 @@ private fun TypingBubble() {
             Modifier.clip(RoundedCornerShape(NovaRadius.bubble, NovaRadius.bubble, NovaRadius.bubble, 6.dp))
                 .background(groupColor())
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            repeat(3) { i ->
-                val alpha by transition.animateFloat(
-                    initialValue = 0.25f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(tween(560, delayMillis = i * 140), RepeatMode.Reverse),
-                    label = "dot-$i",
-                )
-                Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)))
-            }
+            SpeakingWave(color = MaterialTheme.colorScheme.onSurfaceVariant, height = 16.dp)
+            Text(
+                "говорит…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

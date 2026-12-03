@@ -69,6 +69,8 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Face
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.CircularProgressIndicator
@@ -852,6 +854,16 @@ fun PermissionsGroup(c: AppContainer) {
 
 // ------------------------------------------------------------------ О приложении
 
+/** Итог сверки установленной сборки с опубликованной в релизе. */
+private sealed interface CheckState {
+    data object Idle : CheckState
+    data object Running : CheckState
+    data object Same : CheckState
+    data object Different : CheckState
+    data object NoRelease : CheckState
+    data class Failed(val message: String) : CheckState
+}
+
 @Composable
 private fun AboutPage(c: AppContainer, onBack: () -> Unit) {
     val s by c.settings.settings.collectAsStateWithLifecycle()
@@ -887,6 +899,58 @@ private fun AboutPage(c: AppContainer, onBack: () -> Unit) {
                             val cm = appContext.getSystemService(android.content.ClipboardManager::class.java)
                             cm?.setPrimaryClip(android.content.ClipData.newPlainText("signature", fingerprint))
                         }) { Text("Копировать") }
+                    },
+                )
+                GroupDivider()
+                // Отпечаток ключа один и тот же во всех релизах — так и должно быть, иначе Android не поставит
+                // обновление. Поэтому рядом показываем сумму самой сборки: она новая в каждом релизе.
+                var checksum by remember { mutableStateOf<String?>(null) }
+                var check by remember { mutableStateOf<CheckState>(CheckState.Idle) }
+                LaunchedEffect(Unit) { checksum = ai.nova.app.security.AppSignature.checksum(appContext) }
+                RowItem(
+                    title = "Контрольная сумма сборки",
+                    subtitle = when {
+                        checksum == null -> "Считаю SHA-256 установленного приложения…"
+                        else -> "SHA-256: $checksum. Меняется в каждом релизе — сверьте с SHA256SUMS.txt в релизе на GitHub"
+                    },
+                    icon = Icons.Rounded.Fingerprint,
+                    maxSubtitleLines = 5,
+                    trailing = {
+                        if (checksum != null) TextButton(onClick = {
+                            val cm = appContext.getSystemService(android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("checksum", checksum))
+                        }) { Text("Копировать") }
+                    },
+                )
+                GroupDivider()
+                RowItem(
+                    title = "Сверить с GitHub",
+                    subtitle = when (val c = check) {
+                        CheckState.Idle -> "Проверить, что установленное приложение совпадает с опубликованным в релизе"
+                        CheckState.Running -> "Сверяю…"
+                        CheckState.Same -> "Совпадает: установлена сборка из официального релиза"
+                        CheckState.Different -> "Не совпадает: это не официальная сборка. Не вводите в неё коды и пароли"
+                        CheckState.NoRelease -> "Этой версии нет среди релизов (превью-сборка) — сверять не с чем"
+                        is CheckState.Failed -> c.message
+                    },
+                    icon = Icons.Rounded.VerifiedUser,
+                    maxSubtitleLines = 4,
+                    onClick = {
+                        if (check == CheckState.Running) return@RowItem
+                        check = CheckState.Running
+                        scope.launch {
+                            val mine = checksum ?: ai.nova.app.security.AppSignature.checksum(appContext)
+                            check = c.updates.publishedChecksum().fold(
+                                onSuccess = { published ->
+                                    when {
+                                        published == null -> CheckState.NoRelease
+                                        mine != null && published.equals(mine, ignoreCase = true) -> CheckState.Same
+                                        else -> CheckState.Different
+                                    }
+                                },
+                                onFailure = { CheckState.Failed(it.message ?: "Не удалось проверить") },
+                            )
+                        }
                     },
                 )
                 GroupDivider()

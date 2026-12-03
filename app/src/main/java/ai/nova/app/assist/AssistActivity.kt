@@ -61,6 +61,7 @@ import ai.nova.app.ui.components.AssistantOrb
 import ai.nova.app.ui.components.OrbMode
 import ai.nova.app.ui.components.PrimaryButton
 import ai.nova.app.ui.components.SecondaryButton
+import ai.nova.app.ui.components.SpeakingWave
 import ai.nova.app.ui.rememberListenAction
 import ai.nova.app.ui.rememberSystemSpeechDialog
 import ai.nova.app.ui.theme.NovaTheme
@@ -227,6 +228,17 @@ private fun AssistPanel(c: AppContainer, startRequest: Int, onClose: () -> Unit,
                                     sub, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
                                     color = if (mode == OrbMode.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                // Орб здесь маленький: дуга «думаю» в компактном размере не рисуется,
+                                // поэтому живая волна показывает, что Нова работает, — в том числе на блокировке.
+                                if (mode == OrbMode.THINKING || mode == OrbMode.SPEAKING) {
+                                    SpeakingWave(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        height = 12.dp,
+                                        barWidth = 2.5.dp,
+                                        barGap = 2.5.dp,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    )
+                                }
                             }
                             IconButton(onClick = onOpenApp, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Rounded.OpenInFull, contentDescription = "Открыть приложение", modifier = Modifier.size(18.dp))
@@ -242,16 +254,19 @@ private fun AssistPanel(c: AppContainer, startRequest: Int, onClose: () -> Unit,
                                 modifier = Modifier.padding(start = 4.dp, top = 8.dp),
                             )
                         }
+                        // Пока Нова говорит — текст растёт на глазах; после ответа остаётся готовый текст.
+                        val spoken = (voice as? VoiceState.Speaking)?.text
                         val r = reply
-                        if (answered && r != null && heard.isBlank()) {
+                        val answer = spoken?.takeIf { it.isNotBlank() } ?: r?.text?.takeIf { answered }
+                        if (!answer.isNullOrBlank() && heard.isBlank()) {
                             Text(
-                                r.text, style = MaterialTheme.typography.bodyMedium,
+                                answer, style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(start = 4.dp, top = 8.dp),
                             )
-                            if ((locked || c.appLocked()) && r.text.contains("Разблокируйте")) {
+                            if (r != null && (locked || c.appLocked()) && r.text.contains("Разблокируйте")) {
                                 PrimaryButton("Разблокировать", onUnlock, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                             }
-                            if (r.awaitingConfirmation) {
+                            if (r != null && r.awaitingConfirmation) {
                                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     PrimaryButton("Да", { c.voice.confirm(true) }, modifier = Modifier.weight(1f))
                                     SecondaryButton("Отмена", { c.voice.confirm(false) }, modifier = Modifier.weight(1f))

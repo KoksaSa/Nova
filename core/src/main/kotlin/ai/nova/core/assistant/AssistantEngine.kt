@@ -569,47 +569,13 @@ class AssistantEngine(
         val base = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt)
         // Модель — мозг: сначала отвечает сама. Материалы из интернета нужны только в режиме проверки.
         val entity = rememberEntity(text)
-        // «А какие у него особенности» ищется по названию предмета, а не по местоимению.
-        val subject = if (entity.fromContext && entity.name.isNotBlank()) entity.name else text
-        var lookup = if (wantsResearch(text, cfg)) lookUp(subject, force = true, mode = cfg.webMode, entity = entity) else Lookup(null, entity)
-        clarify(lookup)?.let { return it }
-        var found = lookup.research
         // Ответ, который могут переписать после проверки, вслух не читаем: иначе человек слышит его дважды.
-        var stream = found == null && !wantsResearch(text, cfg) && !needsFacts(text)
-        var out = askModel(lc, base, history, text, found?.sources.orEmpty(), stream = stream, entity = context.topicEntity ?: entity)
-        // Модель сама решила, что нужны свежие данные: ищем именно то, что она попросила.
-        // Просьба про интернет уже с материалами на руках смысла не имеет — второй заход только тормозит.
-        val asked = searchRequest(out)
-        if (asked != null && found == null) {
-            Logger.i(TAG, "модель попросила поиск: «$asked»")
-            lookup = lookUp(asked, force = true, mode = cfg.webMode, entity = entity)
-            clarify(lookup)?.let { return it }
-            found = lookup.research
-            stream = false
-            out = if (found == null) stripSearchRequest(out) else askModel(lc, base, history, asked, found.sources, stream = false, entity = context.topicEntity ?: entity) ?: stripSearchRequest(out)
-        } else if (asked != null) {
-            out = stripSearchRequest(out)
+        val turn = conversationAnswer(text, cfg, entity, worldOnly = true) { question, found, stream ->
+            askModel(lc, base, history, question, found?.sources.orEmpty(), stream = stream, entity = context.topicEntity ?: entity)
         }
-        // Факт о конкретном предмете: маленькая модель отвечает уверенно и неправильно — сверяем.
-        if (out != null && found?.sources.isNullOrEmpty() &&
-            cfg.webMode == ai.nova.core.web.WebMode.AUTO && needsFacts(text) && looksLikeWorldQuestion(text)
-        ) {
-            val searched = lookUp(subject, force = true, mode = cfg.webMode, entity = entity)
-            clarify(searched)?.let { return it }
-            if (!searched.research?.sources.isNullOrEmpty()) {
-                found = searched.research
-                out = askModel(lc, base, history, text, found.sources, stream = false, entity = context.topicEntity ?: entity) ?: out
-            }
-        }
-        // «Не знаю» — не ответ: сначала пробуем интернет, и только потом сдаёмся.
-        if (out == null || looksLikeRefusal(out) || looksUnsure(out)) {
-            val searched = if (found?.sources.isNullOrEmpty()) lookUp(subject, force = true, mode = cfg.webMode, entity = entity) else lookup
-            clarify(searched)?.let { return it }
-            if (!searched.research?.sources.isNullOrEmpty()) {
-                found = searched.research
-                out = askModel(lc, base, history, text, found.sources, stream = false, entity = context.topicEntity ?: entity) ?: out
-            }
-        }
+        turn.clarify?.let { return it }
+        val found = turn.found
+        val out = turn.text
         if (out == null) {
             // Модель есть, но не запустилась (мало памяти, битый файл): говорим причину, а не «не поняла».
             lc.problem?.let { why ->
@@ -636,6 +602,87 @@ class AssistantEngine(
             link = grounded.sources.firstOrNull()?.url,
             personaStyled = true,
         )
+    }
+
+    /** Итог разговора: черновик ответа, найденные материалы и, если тема неоднозначна, уточняющий вопрос. */
+    private class TurnAnswer(
+        val text: String?,
+        val found: ai.nova.core.web.ResearchManager.Research?,
+        val clarify: AssistantReply? = null,
+    )
+
+    /**
+     * Единственный сценарий ответа на вопрос — и для встроенной модели, и для облака.
+     *
+     * Порядок: модель отвечает сама → если сама попросила поиск, не знает или сомневается, ищем →
+     * с материалами отвечаем снова. Раньше эта последовательность была скопирована в двух местах,
+     * и в каждой копии один и тот же поиск мог запускаться до трёх раз: запросы в сеть и разбор
+     * страниц на телефоне дорогие, поэтому результаты запоминаются на время одного ответа.
+     *
+     * [worldOnly] — для встроенной модели факты проверяем только по вопросам о мире: на телефоне
+     * каждая лишняя проверка заметна по времени ответа.
+     */
+    private suspend fun conversationAnswer(
+        text: String,
+        cfg: AssistantSettings,
+        entity: ai.nova.core.web.Entity,
+        worldOnly: Boolean,
+        ask: suspend (question: String, found: ai.nova.core.web.ResearchManager.Research?, stream: Boolean) -> String?,
+    ): TurnAnswer {
+        // «А какие у него особенности» ищется по названию предмета, а не по местоимению.
+        val subject = if (entity.fromContext && entity.name.isNotBlank()) entity.name else text
+        val research = wantsResearch(text, cfg)
+        // Ответ-черновик вслух не читаем, если его ещё могут переписать после проверки.
+        val mayStream = !research && !needsFacts(text)
+
+        val cache = HashMap<String, Lookup>()
+        suspend fun look(query: String): Lookup {
+            cache[query]?.let { return it }
+            val result = lookUp(query, force = true, mode = cfg.webMode, entity = entity)
+            cache[query] = result
+            return result
+        }
+        suspend fun askIt(question: String, found: ai.nova.core.web.ResearchManager.Research?): String? =
+            ask(question, found, mayStream && found?.sources.isNullOrEmpty())
+
+        var lookup = if (research) look(subject) else Lookup(null, entity)
+        clarify(lookup)?.let { return TurnAnswer(null, null, it) }
+        var found = lookup.research
+        var out = askIt(text, found)
+        // Модель сама решила, что нужны свежие данные: ищем именно то, что она попросила.
+        // Просьба про интернет уже с материалами на руках смысла не имеет — второй заход только тормозит.
+        val asked = searchRequest(out)
+        if (asked != null && found == null) {
+            Logger.i(TAG, "модель попросила поиск: «$asked»")
+            lookup = look(asked)
+            clarify(lookup)?.let { return TurnAnswer(null, null, it) }
+            found = lookup.research
+            out = if (found == null) stripSearchRequest(out) else askIt(asked, found) ?: stripSearchRequest(out)
+        } else if (asked != null) {
+            out = stripSearchRequest(out)
+        }
+        // Факт о конкретном предмете: маленькая модель отвечает уверенно и неправильно — сверяем.
+        val needsCheck = out != null && found?.sources.isNullOrEmpty() &&
+            cfg.webMode == ai.nova.core.web.WebMode.AUTO && needsFacts(text) &&
+            (!worldOnly || looksLikeWorldQuestion(text))
+        if (needsCheck) {
+            val searched = look(subject)
+            clarify(searched)?.let { return TurnAnswer(null, null, it) }
+            if (!searched.research?.sources.isNullOrEmpty()) {
+                found = searched.research
+                out = askIt(text, found) ?: out
+            }
+        }
+        // «Не знаю» — не ответ: сначала пробуем интернет, и только потом сдаёмся.
+        if (out == null || looksLikeRefusal(out) || looksUnsure(out)) {
+            val searched = if (found?.sources.isNullOrEmpty()) look(subject) else lookup
+            clarify(searched)?.let { return TurnAnswer(null, null, it) }
+            if (!searched.research?.sources.isNullOrEmpty()) {
+                found = searched.research
+                out = askIt(text, found) ?: out
+            }
+        }
+        return TurnAnswer(out, found)
     }
 
     /** Один запрос к встроенной модели с материалами (если они есть) — без дублирования кода. */
@@ -949,42 +996,11 @@ class AssistantEngine(
             null
         }
         val entity = rememberEntity(text)
-        // «А какие у него особенности» ищется по названию предмета, а не по местоимению.
-        val subject = if (entity.fromContext && entity.name.isNotBlank()) entity.name else text
-        var lookup = if (wantsResearch(text, cfg)) lookUp(subject, force = true, mode = cfg.webMode, entity = entity) else Lookup(null, entity)
-        clarify(lookup)?.let { return it }
-        var found = lookup.research
-        var answer = ask(text, found)
-        val asked = searchRequest(answer)
-        if (asked != null && found == null) {
-            Logger.i(TAG, "модель попросила поиск: «$asked»")
-            lookup = lookUp(asked, force = true, mode = cfg.webMode, entity = entity)
-            clarify(lookup)?.let { return it }
-            found = lookup.research
-            answer = if (found == null) stripSearchRequest(answer) else ask(asked, found) ?: stripSearchRequest(answer)
-        } else if (asked != null) {
-            answer = stripSearchRequest(answer)
-        }
-        // Факт о конкретном предмете: своими знаниями тут легко ошибиться — сверяем с источниками.
-        if (!answer.isNullOrEmpty() && found?.sources.isNullOrEmpty() &&
-            cfg.webMode == ai.nova.core.web.WebMode.AUTO && needsFacts(text)
-        ) {
-            val searched = lookUp(subject, force = true, mode = cfg.webMode, entity = entity)
-            clarify(searched)?.let { return it }
-            if (!searched.research?.sources.isNullOrEmpty()) {
-                found = searched.research
-                answer = ask(text, found) ?: answer
-            }
-        }
-        // Не знает или сомневается — вот теперь идём проверять, а не выдумывать.
-        if (answer.isNullOrEmpty() || looksLikeRefusal(answer) || looksUnsure(answer)) {
-            val searched = if (found?.sources.isNullOrEmpty()) lookUp(subject, force = true, mode = cfg.webMode, entity = entity) else lookup
-            clarify(searched)?.let { return it }
-            if (!searched.research?.sources.isNullOrEmpty()) {
-                found = searched.research
-                answer = ask(text, found) ?: answer
-            }
-        }
+        // Тот же сценарий, что и у встроенной модели: свои знания первыми, интернет — по нужде.
+        val turn = conversationAnswer(text, cfg, entity, worldOnly = false) { question, found, _ -> ask(question, found) }
+        turn.clarify?.let { return it }
+        val found = turn.found
+        val answer = turn.text
         if (answer.isNullOrEmpty() || looksLikeRefusal(answer)) return localAnswer(text, cfg)
         // Перед показом — та же проверка фактов, что и для ответа на телефоне.
         val grounded = ground(answer, found, context.topicEntity ?: entity)
@@ -1849,6 +1865,16 @@ class AssistantEngine(
         if (skills?.busy == true) {
             if (skills.interruptedBy(text, cfg, ::isCommand)) skills.reset()
             else { skillsTried = true; runSkills(text, cfg)?.let { return it } }
+        }
+        // 0.2. Явное «сдаюсь» после игры: игру заканчиваем сами. Иначе фразу подхватывала модель,
+        // видела в истории ходы «городов» и продолжала игру, засчитывая «сдаюсь» как название города.
+        if (skills?.playedRecently == true && ai.nova.core.skills.Game.isSurrender(text)) {
+            skills.reset()
+            skills.forgetGame()
+            return AssistantReply(
+                "Сдаюсь принято — игру заканчиваем. Спасибо, было весело! Сыграем ещё — скажите «давай в города».",
+                endsDialog = true,
+            )
         }
         // 0.3. Составная фраза: «найди рецепт борща и запиши его в заметки».
         agentTurn(text, cfg)?.let { return it }

@@ -146,6 +146,19 @@ class DesktopInfraTest {
         assertFalse(UpdateChecker.newer("2.11.0-beta.1", "2.11.0"))
     }
 
+    @Test fun installerChecksumAndCacheName() {
+        // Сумма скачанного установщика сверяется до установки — проверяем сам расчёт на файле с известной суммой.
+        val file = File.createTempFile("nova-sha", ".bin")
+        try {
+            file.writeBytes("Nova".toByteArray())
+            // Эталон: printf Nova | sha256sum
+            assertEquals("ec653e8e8748dbab42c620a11a99458140ebc7c016f2672ff171e44d56298906", DesktopInstaller.sha256(file))
+        } finally {
+            file.delete()
+        }
+        assertEquals("nova-3.10.0-windows-x64.msi", DesktopInstaller.cachedInstaller("3.10.0").name)
+    }
+
     @Test fun installedVersionMatchesBuildVersion() {
         // Раньше версия по умолчанию была «2.13.0»: установленная 3.6.0 считала себя старой и предлагала
         // обновиться до себя же. Проверяем, что «О программе» показывает настоящую версию сборки.

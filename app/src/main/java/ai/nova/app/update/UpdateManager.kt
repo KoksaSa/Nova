@@ -149,6 +149,61 @@ class UpdateManager(private val context: Context) {
         }
     }
 
+    /**
+     * Опубликованная контрольная сумма этой сборки: SHA-256 из SHA256SUMS.txt в релизе GitHub.
+     * Нужна, чтобы приложение само могло сказать человеку «мой APK совпадает с релизом».
+     * null — версии нет в релизах (превью-сборка) или у релиза нет файла с суммами.
+     */
+    suspend fun publishedChecksum(): Result<String?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val version = currentVersion
+            val tag = routed("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/tags/v$version")
+            val json = readJson(tag) ?: return@runCatching null
+            val sums = (json["assets"] as? JsonArray).orEmpty().map { it.jsonObject }
+                .firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull == "SHA256SUMS.txt" }
+                ?.get("browser_download_url")?.jsonPrimitive?.contentOrNull
+                ?: return@runCatching null
+            val conn = (URL(routed(sums)).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "NovaAssistant")
+            }
+            val text = try {
+                if (conn.responseCode !in 200..299) error("GitHub ответил ${conn.responseCode}")
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+            text.lineSequence()
+                .map { it.trim().split(Regex("""\s+""")) }
+                .firstOrNull { it.size >= 2 && it.last().endsWith("-release.apk") }
+                ?.first()
+                ?.lowercase()
+        }
+    }
+
+    /** Короткий HTTP-запрос JSON с понятной ошибкой: без ретраев, только для проверки суммы. */
+    private fun readJson(url: String): kotlinx.serialization.json.JsonObject? {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "NovaAssistant")
+        }
+        return try {
+            when (conn.responseCode) {
+                200 -> NovaJson.parseToJsonElement(
+                    conn.inputStream.bufferedReader().use { it.readText() },
+                ).jsonObject
+                404 -> null
+                else -> error("GitHub ответил ${conn.responseCode}")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun fetchLatest(): UpdateInfo? {
         // Всегда последний стабильный релиз: предварительные версии не предлагаем.
         val url = routed("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/latest")
