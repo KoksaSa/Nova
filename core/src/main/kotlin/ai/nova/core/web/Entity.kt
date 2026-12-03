@@ -92,6 +92,10 @@ object EntityResolver {
         "мне", "про", "об", "о", "всё", "все", "кратко", "подробно", "пожалуйста", "пожалуиста",
         "чем", "кем", "где", "когда", "почему", "зачем", "сколько", "как", "какой", "какая", "какие",
         "каких", "каков", "обитает", "живет", "живёт", "питается", "водится", "находится",
+        // Просьбы, с которых начинают вопрос: в названии предмета их быть не должно.
+        "посоветуй", "посоветуйте", "порекомендуй", "порекомендуйте", "подбери", "подберите",
+        "почитать", "почитай", "прочитать", "прочитай", "найди", "найдите", "покажи", "покажите",
+        "можно", "нибудь", "какую", "какое", "каких-нибудь", "хочу", "хотел", "хотела",
     )
 
     /** Название предмета: «кто такой зимородок» → «зимородок», «расскажи про сериал Зимородок» → «сериал зимородок». */
@@ -312,6 +316,52 @@ object EntityResolver {
             }
             else -> noun
         }
+    }
+
+    /**
+     * Две разные темы в выдаче, когда по вопросу не понять, какая нужна.
+     *
+     * Раньше неоднозначность видели только в названии («зимородок» — птица или сериал). Но бывает
+     * и по-другому: вопрос общий («какие легионы лояльны императору»), а страницы говорят про совсем
+     * разные миры. Тогда честнее спросить, чем смешать Рим с вымышленной вселенной.
+     *
+     * Возвращает два понятных варианта (по заголовку источника) или null, если тема одна.
+     */
+    fun splitTopics(sources: List<WebSource>): List<String>? {
+        if (sources.size < 4) return null
+        val bags = sources.map { source -> stems(source.title + " " + source.snippet.take(400)).toSet() }
+        if (bags.any { it.size < 5 }) return null
+        // Похожесть страниц по общим основам слов: у страниц одной темы их заметно больше.
+        fun alike(a: Set<String>, b: Set<String>): Boolean {
+            val union = (a + b).size
+            if (union == 0) return false
+            return a.intersect(b).size.toDouble() / union >= SAME_TOPIC
+        }
+        val a = ArrayList<Int>().apply { add(0) }
+        val b = ArrayList<Int>()
+        for (i in 1 until sources.size) {
+            if (alike(bags[i], bags[0])) a += i else b += i
+        }
+        if (a.size < 2 || b.size < 2) return null
+        // Внутри каждой группы страницы должны быть про своё, а между группами — расходиться.
+        val insideA = a.all { alike(bags[it], bags[a.first()]) }
+        val insideB = b.all { alike(bags[it], bags[b.first()]) }
+        if (!insideA || !insideB) return null
+        return listOf(topicLabel(sources[a.first()]), topicLabel(sources[b.first()]))
+    }
+
+    /** Доля общих основ слов, при которой страницы считаем про одно и то же. */
+    private const val SAME_TOPIC = 0.12
+
+    private fun stems(text: String): List<String> =
+        TextAnalysis.stems(TextAnalysis.normalize(text)).filter { it.length >= 5 }
+
+    /** Короткая понятная подпись темы: название страницы без хвостов сайта. */
+    private fun topicLabel(source: WebSource): String {
+        val head = source.title.substringBefore('|').substringBefore(" — ").substringBefore(" – ").trim()
+        // «Список римских легионов» и «Все легионы» в вопросе звучат как канцелярит: оставляем суть.
+        val label = head.removePrefix("Список ").removePrefix("Все ").removePrefix("список ").trim()
+        return label.take(60).ifBlank { head.take(60).ifBlank { source.site } }
     }
 
     /** Уточняющий вопрос по двум найденным значениям названия. */

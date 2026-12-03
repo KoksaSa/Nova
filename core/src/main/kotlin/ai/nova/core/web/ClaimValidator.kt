@@ -131,6 +131,10 @@ object ClaimValidator {
         if (entity != null && foreign(statement, entity)) return Claim(statement, ClaimStatus.CONTRADICTED)
         val stems = TextAnalysis.stems(statement).toSet()
         if (stems.isEmpty()) return Claim(statement, ClaimStatus.LOCAL_KNOWLEDGE)
+        // Название, которого нет ни в одном источнике, — придумка: «книга "Новые горизонты" Дональда
+        // Тейлора» звучит уверенно, но такой книги не существует. Такой пункт убираем целиком.
+        val invented = inventedName(statement, facts)
+        if (invented != null) return Claim(statement, ClaimStatus.CONTRADICTED)
         val scored = facts.map { (fact, factStems) ->
             val shared = stems.count { it in factStems }
             Triple(fact, shared.toDouble() / stems.size, shared)
@@ -166,6 +170,44 @@ object ClaimValidator {
         }
         return Claim(statement, ClaimStatus.UNVERIFIED)
     }
+
+    /**
+     * Название, которого нет в источниках (null — все названия на месте).
+     *
+     * Считаем названиями слова с большой буквы не в начале фразы и текст в кавычках: книги, фильмы,
+     * приманки, легионы. Модель любит подставлять правдоподобные имена к реальным фактам, и именно
+     * они выдают выдумку.
+     */
+    private fun inventedName(statement: String, facts: List<Pair<WebFact, Set<String>>>): String? {
+        val names = namesIn(statement)
+        if (names.isEmpty()) return null
+        val source = facts.joinToString(" ") { it.first.text }.lowercase().replace('ё', 'е')
+        val sourceStems = TextAnalysis.stems(source).toSet()
+        val known = names.any { name ->
+            val n = name.lowercase().replace('ё', 'е')
+            source.contains(n) || TextAnalysis.stems(n).any { it in sourceStems }
+        }
+        return if (known) null else names.first()
+    }
+
+    /** Названия из утверждения: кавычки и слова с большой буквы, кроме первого слова фразы. */
+    private fun namesIn(statement: String): List<String> {
+        val out = LinkedHashSet<String>()
+        QUOTED.findAll(statement).forEach { m -> m.groupValues[1].trim().takeIf { it.length >= 3 }?.let { out += it } }
+        val body = statement.trimStart('•', '*', '-', ' ', '\n')
+        val words = CAPITAL.findAll(body).map { it.value }.toList()
+        // Первое слово фразы почти всегда с большой буквы просто потому, что оно первое.
+        words.drop(1).filter { it.length >= 3 }.forEach { out += it }
+        return out.filterNot { it.lowercase() in STOP_NAMES }.toList()
+    }
+
+    private val QUOTED = Regex("""[«"“]([^»"”]{3,60})[»"”]""")
+    private val CAPITAL = Regex("""(?<![\p{L}])\p{Lu}[\p{Ll}]{2,}""")
+
+    /** Слова с большой буквы, которые названием не являются. */
+    private val STOP_NAMES = setOf(
+        "нова", "источники", "источник", "википедия", "материалы", "итак", "например", "возможно", "кстати",
+    )
 
     /** Утверждение про другое значение того же названия: спросили про птицу — рассказ про сериал. */
     private fun foreign(statement: String, entity: Entity): Boolean {

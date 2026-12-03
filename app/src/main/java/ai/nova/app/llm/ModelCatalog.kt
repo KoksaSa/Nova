@@ -36,7 +36,7 @@ class ModelCatalog {
             // Нужен разговорный ассистент: кодовые и мультимодальные сборки не берём.
             val name = repo.lowercase()
             if (listOf("/coder", "code-", "vision", "-vl", "base").any { name.contains(it) }) continue
-            val file = LocalModels.pick(files(repo), LocalModels.PHONE_LIMIT) ?: continue
+            val file = LocalModels.pick(files(repo), LocalModels.fitLimit(totalRamBytes)) ?: continue
             // Совсем маленькие кванты (2–3 бита) на телефоне заметно глупее: такие пропускаем.
             if (file.size < 300_000_000L) continue
             return@withContext file

@@ -442,6 +442,8 @@ class VoiceController(
                 ai.nova.core.util.Logger.w(TAG, "Ошибка обработки запроса", e)
                 AssistantReply("Не получилось выполнить: ${e.message ?: "неизвестная ошибка"}. Попробуйте ещё раз.", offline = true)
             }
+            // Что именно ответила Нова — в журнал: на телефоне чат не всегда видно, а проверять надо.
+            ai.nova.core.util.Logger.d(TAG, "ответ (${result.text.length} символов): ${result.text}")
             if (willSpeak) {
                 // Хвост, который остался в буфере, и всё, что пришло не от модели (облако, команды), говорим целиком.
                 SpeechChunker.flush(raw, last = true) { sentence ->

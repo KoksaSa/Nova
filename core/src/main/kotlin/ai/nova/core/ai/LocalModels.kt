@@ -72,12 +72,13 @@ object LocalModels {
     fun pick(files: List<ModelFile>, maxBytes: Long = PHONE_LIMIT): ModelFile? {
         if (files.isEmpty()) return null
         val fits = files.filter { it.size in 1..maxBytes }
-        if (fits.isNotEmpty()) {
-            for (q in PREFERRED) fits.firstOrNull { it.quant == q }?.let { return it }
-            return fits.first()
+        if (fits.isEmpty()) {
+            // Предлагать файл, который приложение потом откажется запускать, нельзя: человек
+            // потратит гигабайты впустую. Пусть лучше этой модели не будет в списке.
+            return null
         }
-        // Ничего не влезает — предлагаем самый маленький файл.
-        return files.filter { it.size > 0 }.minByOrNull { it.size } ?: files.first()
+        for (q in PREFERRED) fits.firstOrNull { it.quant == q }?.let { return it }
+        return fits.first()
     }
 
     /**
@@ -112,6 +113,14 @@ object LocalModels {
 
     /** Сколько максимум влезет в телефон: крупнее 3 ГБ на телефоне не нужно. */
     const val PHONE_LIMIT = 3_000_000_000L
+
+    /**
+     * Предел по памяти самого телефона: приложение не запускает модель крупнее четверти ОЗУ
+     * ([ai.nova.app.llm.OfflineLlm] проверяет это же правило). Предлагать к скачиванию файл,
+     * который потом откажется работать, нельзя: человек потратит гигабайты впустую.
+     */
+    fun fitLimit(totalRamBytes: Long): Long =
+        if (totalRamBytes <= 0) PHONE_LIMIT else minOf(PHONE_LIMIT, totalRamBytes / 4)
 
     /**
      * Ответ модели без размышлений: рассуждающие Qwen пишут их в «<think>…</think>» (иногда без закрывающего тега).

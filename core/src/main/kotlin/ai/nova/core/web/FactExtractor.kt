@@ -42,7 +42,11 @@ object FactExtractor {
             for (raw in sentences) {
                 val text = raw.trim().trimStart('-', '•', '*', '—', ' ')
                 if (text.length < MIN_FACT_CHARS) continue
-                val fact = text.take(MAX_FACT_CHARS).substringBeforeLast(' ', text.take(MAX_FACT_CHARS)).trim()
+                // Режем только длинное предложение: раньше у каждого факта терялось последнее слово,
+                // и проверка не находила в источнике то, что в нём есть.
+                val cut = if (text.length <= MAX_FACT_CHARS) text
+                else text.take(MAX_FACT_CHARS).substringBeforeLast(' ').trim()
+                val fact = clean(cut)
                 if (fact.length < MIN_FACT_CHARS) continue
                 if (!seen.add(key(fact))) continue
                 out += WebFact(index + 1, fact, source.site, source.url)
@@ -51,6 +55,30 @@ object FactExtractor {
         }
         return out
     }
+
+    /**
+     * Предложение в том виде, в котором его не стыдно показать.
+     *
+     * Фрагменты страниц приходят обрезанными посреди слова («императорская власть никог»),
+     * с пробелом перед запятой и висящими кавычками. Такой хвост модель потом повторяет
+     * в ответе, и ответ выглядит сломанным.
+     */
+    fun clean(text: String): String {
+        var out = text.trim()
+            .replace(Regex("""\s+([,.;:!?])"""), "$1")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+        if (out.isEmpty()) return out
+        // Обрыв посреди фразы: отступаем к последней запятой и закрываем предложение.
+        if (!out.last().isTerminal()) {
+            val comma = out.lastIndexOf(", ")
+            if (comma >= MIN_FACT_CHARS) out = out.take(comma) + "."
+            else out = out.trimEnd(' ', ',', '-', '—', ':', ';') + "."
+        }
+        return out
+    }
+
+    private fun Char.isTerminal() = this in ".!?…»\")"
 
     /** Ключ для дубликатов: основы слов без регистра и знаков. */
     private fun key(text: String): String =

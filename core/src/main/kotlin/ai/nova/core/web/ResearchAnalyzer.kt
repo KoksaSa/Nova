@@ -20,17 +20,22 @@ object ResearchAnalyzer {
             "Дальше 2–3 коротких раздела с жирным началом: **Внешний вид.** …, **Образ жизни и питание.** …, " +
             "**Где встречается.** … — только те, о чём действительно есть в материалах. " +
             "Всего 4–8 предложений, без вступлений, обращений и повтора вопроса. " +
+            // «Применяют различные приманки» — не ответ: человек спрашивал названия.
+            "Называй конкретное из материалов: приманки, снасти, книги, авторов, числа — " +
+            "слова «различные», «разнообразные», «эффективные» без названий не ответ. " +
             "Если в материалах нет нужного факта — не додумывай: скажи, что в источниках этого нет. " +
             "Если источники расходятся — скажи, в чём именно. " +
             "Факты, числа и даты не выдумывай; ссылки и адреса не пиши — приложение покажет их под ответом."
 
     /** Материалы пунктами: номер, название, сайт, дата и текст. */
-    fun materials(sources: List<WebSource>): String {
+    fun materials(sources: List<WebSource>, question: String = ""): String {
         if (sources.isEmpty()) return ""
         var budget = MAX_TOTAL
         val sb = StringBuilder()
         for ((i, s) in sources.withIndex()) {
-            val body = s.snippet.take(MAX_PER_SOURCE)
+            // Обрыв посреди слова и пробел перед запятой модель копирует в ответ: показываем ей
+            // материал в приличном виде, а не как его отдала страница.
+            val body = FactExtractor.clean(window(s.snippet, question, MAX_PER_SOURCE))
             if (body.length + 40 > budget) break
             budget -= body.length + 40
             sb.append(i + 1).append(". ").append(s.title).append(" — ").append(s.site)
@@ -38,6 +43,35 @@ object ResearchAnalyzer {
             sb.append('\n').append(body).append("\n")
         }
         return sb.toString().trim()
+    }
+
+    /**
+     * Кусок страницы, который стоит показать модели.
+     *
+     * Начало статьи часто общее («щука — популярный трофей, применяют различные приманки»), а нужное
+     * — названия приманок, книг, моделей — ниже, за пределами первых 500 символов. Поэтому берём
+     * не начало, а предложения, где есть слова вопроса и перечисления.
+     */
+    private fun window(text: String, question: String, budget: Int): String {
+        if (text.length <= budget) return text
+        val sentences = SENTENCE.split(text.replace('\n', ' ')).map { it.trim() }.filter { it.isNotEmpty() }
+        if (sentences.size <= 2) return text.take(budget)
+        val asked = ai.nova.core.nlp.TextAnalysis.stems(question).toSet()
+        val ranked = sentences.mapIndexed { index, sentence ->
+            val stems = ai.nova.core.nlp.TextAnalysis.stems(sentence)
+            // Совпадение с вопросом — главное; перечисление («блесны, воблеры, джеркбейты») — второе.
+            val score = stems.count { it in asked } * 2 + minOf(sentence.count { it == ',' || it == ';' }, 3)
+            Triple(sentence, score, index)
+        }.sortedWith(compareByDescending<Triple<String, Int, Int>> { it.second }.thenBy { it.third })
+        val picked = ArrayList<Int>()
+        var used = 0
+        for ((sentence, _, index) in ranked) {
+            if (used + sentence.length + 1 > budget) continue
+            picked += index
+            used += sentence.length + 1
+        }
+        if (picked.isEmpty()) return text.take(budget)
+        return picked.sorted().joinToString(" ") { sentences[it] }
     }
 
     /**
@@ -53,7 +87,7 @@ object ResearchAnalyzer {
         entity: Entity? = null,
         intent: ai.nova.core.nlp.QueryIntent? = null,
     ): String {
-        val materials = materials(sources)
+        val materials = materials(sources, question)
         if (materials.isEmpty()) return ""
         val term = term(question)
         // Предмет фиксируем до генерации: иначе на «зимородок» модель уходит в одноимённый сериал.
@@ -112,7 +146,7 @@ object ResearchAnalyzer {
 
     /** Вопрос плюс материалы — всё, что уходит модели вместе с системной инструкцией. */
     fun prompt(question: String, sources: List<WebSource>, entity: Entity? = null): String {
-        val materials = materials(sources)
+        val materials = materials(sources, question)
         if (materials.isEmpty()) return ""
         val topic = entity?.let { e ->
             if (e.kind == EntityKind.UNKNOWN) ""
@@ -121,4 +155,6 @@ object ResearchAnalyzer {
         return "Факты из интернета по вопросу.\n" + instruction() +
             "\n\nВопрос: " + QueryBuilder.clean(question) + topic + "\n\nМатериалы:\n" + materials
     }
+
+    private val SENTENCE = Regex("""(?<=[.!?…])\s+""")
 }

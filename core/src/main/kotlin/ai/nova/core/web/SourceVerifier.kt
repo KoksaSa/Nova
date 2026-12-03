@@ -135,6 +135,34 @@ object SourceVerifier {
             .filter { it.length >= 5 && it !in STOP }
             .toSet()
 
+    /**
+     * Совпадает ли страница с тем аспектом, о котором спросили.
+     *
+     * «На что ловить щуку» — про приманки, «где ловить щуку» — про места: предмет один, а ответ
+     * разный. Смотрим на вопросительный оборот в заголовке страницы.
+     *
+     * @return 1 — заголовок отвечает на тот же вопрос, 0 — нейтрально, -1 — заголовок про другое.
+     */
+    fun aspectMatch(question: String, title: String): Int {
+        val asks = ASPECTS.filter { pattern -> pattern.containsMatchIn(question) }
+        if (asks.isEmpty()) return 0
+        val t = ai.nova.core.nlp.TextAnalysis.normalize(title)
+        val own = asks.any { pattern -> pattern.containsMatchIn(t) }
+        if (own) return 1
+        // Заголовок отвечает на другой вопрос о том же предмете («Где ловить щуку») — он не главный.
+        return if (ASPECTS.any { pattern -> pattern.containsMatchIn(t) }) -1 else 0
+    }
+
+    /** Вопросительные обороты, которые задают аспект ответа. */
+    private val ASPECTS = listOf(
+        Regex("""(?iu)(?:^|\s)(?:на\s+что|чем|какой\s+приманк)"""),
+        Regex("""(?iu)(?:^|\s)где(?:\s|$)"""),
+        Regex("""(?iu)(?:^|\s)когда(?:\s|$)"""),
+        Regex("""(?iu)(?:^|\s)(?:как|каким\s+образом)(?:\s|$)"""),
+        Regex("""(?iu)(?:^|\s)почему(?:\s|$)"""),
+        Regex("""(?iu)(?:^|\s)сколько(?:\s|$)"""),
+    )
+
     /** Слова, которые встречаются в любом тексте и ничего не говорят о теме. */
     private val STOP = setOf(
         "который", "которая", "которое", "которые", "также", "более", "между", "после", "перед",

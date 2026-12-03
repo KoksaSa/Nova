@@ -673,14 +673,23 @@ class AssistantEngine(
         var lookup = if (research) look(subject) else Lookup(null, entity)
         clarify(lookup)?.let { return TurnAnswer(null, null, it) }
         var found = lookup.research
+        // Вопрос общий, а найденные страницы говорят о разном: спрашиваем, о чём речь, вместо
+        // смеси в ответе. Иначе на «какие легионы лояльны императору» приходит Рим вместо вселенной.
+        if (entity.kind == ai.nova.core.web.EntityKind.UNKNOWN) {
+            ai.nova.core.web.EntityResolver.splitTopics(found?.sources.orEmpty())?.let { topics ->
+                return TurnAnswer(null, null, clarifyTopics(topics))
+            }
+        }
         var out = askIt(text, found)
-        // Модель сама решила, что нужны свежие данные: ищем именно то, что она попросила.
-        // Просьба про интернет уже с материалами на руках смысла не имеет — второй заход только тормозит.
+        // Модель сама решила, что нужны другие материалы: ищем именно то, что она попросила.
+        // Второй заход нужен и тогда, когда страницы уже есть: на «какие легионы лояльны императору»
+        // поиск приносит Древний Рим, а модель по своей теме просит «Warhammer 40 000 лояльные легионы» —
+        // без этого уточнения римская статья так и остаётся ответом.
         val asked = searchRequest(out)
-        if (asked != null && found == null) {
-            val query = searchQuery(asked, subject)
-            Logger.i(TAG, "модель попросила поиск: «$query»")
-            lookup = look(query)
+        val better = asked?.let { searchQuery(it, subject) }
+        if (better != null && (found == null || anotherTopic(better, subject))) {
+            Logger.i(TAG, "модель попросила поиск: «$better»")
+            lookup = look(better)
             clarify(lookup)?.let { return TurnAnswer(null, null, it) }
             found = lookup.research
             out = if (found == null) stripSearchRequest(out) else askIt(text, found) ?: stripSearchRequest(out)
@@ -710,7 +719,8 @@ class AssistantEngine(
                 out = askIt(text, found) ?: out
             }
         }
-        return TurnAnswer(out, found)
+        // Служебная строка «ПОИСК: …» в ответ попасть не должна ни при каком раскладе.
+        return TurnAnswer(stripSearchRequest(out), found)
     }
 
     /** Один запрос к встроенной модели с материалами (если они есть) — без дублирования кода. */
@@ -815,6 +825,9 @@ class AssistantEngine(
             .filterNot { ai.nova.core.web.SourceVerifier.offTopic(question, it.title + " " + it.snippet) }
             .filterNot { strict && ai.nova.core.web.SourceVerifier.differentSubject(question, it.title) }
             .distinctBy { it.url.substringBefore('#').trimEnd('/') }
+            // Страницы про другой аспект того же предмета не главные: на «на что ловить щуку» нужна
+            // статья про приманки, а не «где и когда ловить щуку».
+            .sortedByDescending { ai.nova.core.web.SourceVerifier.aspectMatch(question, it.title) }
             .let { list -> if (anchor == null) list.take(LOOKUP_SOURCES) else list.take(EXTRA_SOURCES + 1) }
         val merged = extra.ifEmpty { fromEncyclopedia.take(1) }
         if (merged.isEmpty()) return Lookup(null, entity)
@@ -856,11 +869,21 @@ class AssistantEngine(
         return entity
     }
 
+    /** Уточнение, когда выдача распалась на две разные темы: варианты берутся из самих страниц. */
+    private fun clarifyTopics(topics: List<String>): AssistantReply = AssistantReply(
+        "Уточните, пожалуйста: «${topics[0]}» или «${topics[1]}»? Отвечу про то, что выберете.",
+        expectFollowUp = true,
+        personaStyled = true,
+    )
+
     /** Название значит разное, и по вопросу не понять что: спрашиваем коротко, а не угадываем. */
     private fun clarify(lookup: Lookup): AssistantReply? {
         if (lookup.ambiguous.isEmpty()) return null
         val sources = lookup.research?.sources.orEmpty()
         val name = ai.nova.core.web.EntityResolver.displayName(lookup.entity.name, sources)
+        // «Уточните: почитать про космос — это понятие или книга?» — не уточнение, а поломка:
+        // спрашиваем о значении только короткое название, а не фразу из вопроса.
+        if (name.split(' ').size > 2) return null
         return AssistantReply(
             ai.nova.core.web.EntityResolver.question(name, lookup.ambiguous, sources),
             expectFollowUp = true,
@@ -891,6 +914,12 @@ class AssistantEngine(
                 "${checked.claims.count { it.status == ai.nova.core.web.ClaimStatus.CONFLICTING }}, " +
                 "убрано ${checked.dropped}",
         )
+        if (checked.dropped > 0) {
+            checked.claims.filter { it.status == ai.nova.core.web.ClaimStatus.CONTRADICTED ||
+                it.status == ai.nova.core.web.ClaimStatus.UNVERIFIED }
+                .take(3)
+                .forEach { Logger.d(TAG, "убрано (${it.status}): ${it.text.take(120)}") }
+        }
         // Подтверждений нет вовсе: честно говорим об ограничении, а не выдаём догадку за факт.
         if (checked.text.isEmpty()) {
             // Пересказ модели не подтвердился, но источники по теме — отвечаем их словами, а не молчим.
@@ -988,6 +1017,17 @@ class AssistantEngine(
     private fun hasListItems(reply: String): Boolean = reply.lineSequence()
         .map { it.trim() }
         .count { it.startsWith("•") || it.startsWith("- ") || it.startsWith("* ") || NUMBERED_LINE.containsMatchIn(it) } >= 2
+
+    /**
+     * Просьба модели о поиске говорит о другом предмете: в ней есть слово, которого нет в вопросе.
+     * «Warhammer 40 000 лояльные легионы» против «какие легионы лояльны императору» — другой предмет,
+     * а «какие легионы лояльны императору» против того же вопроса — тот же.
+     */
+    private fun anotherTopic(asked: String, question: String): Boolean {
+        val known = RuTokenizer.normalize(question).split(' ').filter { it.length >= 4 }.toSet()
+        val fresh = RuTokenizer.normalize(asked).split(' ').filter { it.length >= 4 && it !in known }
+        return fresh.size >= 1
+    }
 
     /** Модель вместо ответа сказала, что не знает: повод сходить в интернет, а не готовый ответ. */
     private fun looksUnsure(reply: String): Boolean {

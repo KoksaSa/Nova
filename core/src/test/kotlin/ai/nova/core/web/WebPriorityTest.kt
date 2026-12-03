@@ -24,9 +24,9 @@ import kotlin.test.assertTrue
 class WebPriorityTest {
 
     /** Сеть-счётчик: любое обращение к интернету увеличивает счётчик. */
-    private class Net {
+    private class Net(text: String = "Курс доллара — 90 рублей.") {
         val hits = AtomicInteger()
-        private val answer = """{"query":{"pages":{"1":{"title":"Курс","extract":"Курс доллара — 90 рублей."}}}}"""
+        private val answer = """{"query":{"pages":{"1":{"title":"Справка","extract":"$text"}}}}"""
         val http = HttpClient(
             MockEngine { _ ->
                 hits.incrementAndGet()
@@ -56,7 +56,7 @@ class WebPriorityTest {
     /** Модель сама попросила поиск — только тогда идём в сеть и отвечаем уже по материалам. */
     @Test
     fun searchesWhenModelAsks() = runBlocking {
-        val net = Net()
+        val net = Net("Windows 11 — последняя версия, выпущена 5 октября 2021 года.")
         val env = env(net)
         val ai = ScriptedAI { req ->
             when {
