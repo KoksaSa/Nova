@@ -170,7 +170,7 @@ class VoiceController(private val c: DesktopContainer) {
         val s = c.settings.value
         if (!s.voiceReplies || !canSpeak || reply.text.isBlank() || interrupted) return
         _state.value = State.Speaking(reply.text)
-        withContext(Dispatchers.IO) { say(SpeechText.forSpeech(reply.text)) }
+        withContext(Dispatchers.IO) { say(SpeechText.forSpeech(reply.spokenText ?: reply.text)) }
         if (_state.value is State.Speaking) _state.value = State.Idle
     }
 }

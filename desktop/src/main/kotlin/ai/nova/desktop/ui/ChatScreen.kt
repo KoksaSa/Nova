@@ -219,14 +219,21 @@ private fun MessageRow(m: ConversationMessage) {
             } else {
                 RoundedCornerShape(NovaRadius.bubble, NovaRadius.bubble, NovaRadius.bubble, 6.dp)
             }
+            // Ссылки на источники хранятся в тексте сообщения теми же строками, что и на телефоне:
+            // показываем их отдельными нажимаемыми строками, а из пузыря убираем.
+            val references = remember(m.content) { ai.nova.core.web.CitationManager.parse(m.content) }
+            val body = remember(m.content, references) {
+                if (references.isEmpty()) m.content else ai.nova.core.web.CitationManager.strip(m.content)
+            }
             Box(
                 Modifier.clip(shape)
                     .background(if (mine) p.userBubble else p.surface)
                     .then(if (mine) Modifier else Modifier.border(1.dp, p.outline, shape))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
-                SelectionContainer { Text(m.content, style = MaterialTheme.typography.bodyLarge.copy(color = if (mine) p.onUserBubble else p.text)) }
+                SelectionContainer { Text(body, style = MaterialTheme.typography.bodyLarge.copy(color = if (mine) p.onUserBubble else p.text)) }
             }
+            if (references.isNotEmpty()) SourcesList(references)
             Row(Modifier.height(24.dp).padding(top = 4.dp, start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(time, style = MaterialTheme.typography.labelSmall)
                 if (hovered || copied) Text(
@@ -238,6 +245,25 @@ private fun MessageRow(m: ConversationMessage) {
                     },
                 )
             }
+        }
+    }
+}
+
+/** Источники под ответом: название и сайт нажимаются и открываются в браузере. */
+@Composable
+private fun SourcesList(references: List<ai.nova.core.web.WebSource>) {
+    val p = palette
+    Column(Modifier.padding(top = 6.dp, start = 6.dp).widthIn(max = 620.dp)) {
+        Text(ai.nova.core.web.CitationManager.HEADER, style = MaterialTheme.typography.labelMedium.copy(color = p.muted))
+        references.forEachIndexed { i, ref ->
+            val ok = remember(ref.url) { runCatching { java.awt.Desktop.isDesktopSupported() }.getOrDefault(false) }
+            Text(
+                "${i + 1}. ${ref.title} — ${ref.site}",
+                style = MaterialTheme.typography.labelMedium.copy(color = p.accent),
+                modifier = Modifier.padding(top = 2.dp).clip(RoundedCornerShape(4.dp)).clickable(enabled = ok) {
+                    runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(ref.url)) }
+                },
+            )
         }
     }
 }

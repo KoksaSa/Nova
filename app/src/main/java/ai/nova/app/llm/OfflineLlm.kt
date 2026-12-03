@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -410,19 +411,31 @@ class OfflineLlm(
                 // Отмена (пользователь ушёл, сработал общий таймаут) должна останавливать генерацию:
                 // иначе модель держит память и очередь следующих вопросов.
                 val job = kotlinx.coroutines.currentCoroutineContext()
+                // Когда модель выдала очередной кусок: по этому времени видно, пишет она или встала.
+                val lastTokenAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
                 val listener = LlamaNative.TokenListener { piece ->
                     val go = !cancelled && job[kotlinx.coroutines.Job]?.isActive != false
+                    if (go) lastTokenAt.set(System.currentTimeMillis())
                     // Куски уходят в озвучку сразу: она начинает говорить, пока модель пишет дальше.
                     if (go) runCatching { onChunk?.invoke(piece) }
                     go
                 }
-                // Модель может «задуматься» надолго: по истечении времени останавливаем её, чтобы
-                // разговор не замирал и следующая фраза не ждала бесконечно.
+                // Останавливаем модель, только если она встала (нет новых токенов) или ответ идёт
+                // неприлично долго. Раньше был общий предел в 40 секунд — длинный ответ обрывался
+                // на середине мысли, хотя модель продолжала писать.
+                val startedAt = System.currentTimeMillis()
                 val watchdog = scope.launch {
-                    delay(REPLY_TIMEOUT_MS)
-                    Logger.w(TAG, "Ответ не уложился в ${REPLY_TIMEOUT_MS / 1000} с — останавливаю модель")
-                    cancelled = true
-                    synchronized(nativeLock) { LlamaNative.stop(h) }
+                    while (isActive) {
+                        delay(1000)
+                        val silent = System.currentTimeMillis() - lastTokenAt.get()
+                        val total = System.currentTimeMillis() - startedAt
+                        if (silent >= STALL_TIMEOUT_MS || total >= MAX_REPLY_MS) {
+                            Logger.w(TAG, "останавливаю модель: тишина ${silent / 1000} с, всего ${total / 1000} с")
+                            cancelled = true
+                            synchronized(nativeLock) { LlamaNative.stop(h) }
+                            break
+                        }
+                    }
                 }
                 val out = try {
                     runCatching { LlamaNative.generate(h, msgs.toTypedArray(), maxTokens, 0.6f, listener) }
@@ -524,9 +537,11 @@ class OfflineLlm(
         private const val FALLBACK_URL = "https://huggingface.co/unsloth/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf"
         private const val SHA256 = "8270790f3ab69fdfe860b7b64008d9a19986d8df7e407bb018184caa08798ebd"
         const val SIZE = 806_058_272L
-        private const val CONTEXT = 2048
-        /** Сколько ждём ответ: на телефоне это секунды, но «задумавшуюся» модель пора останавливать. */
-        private const val REPLY_TIMEOUT_MS = 40_000L
+        private const val CONTEXT = 3072
+        /** Модель встала — новых токенов нет столько времени: значит, она не ответит. */
+        private const val STALL_TIMEOUT_MS = 15_000L
+        /** Общий предел на один ответ: страховка от бесконечной генерации, а не от длины ответа. */
+        private const val MAX_REPLY_MS = 90_000L
         /** Загружаем модель заранее, но не в первую секунду запуска: пусть сначала отрисуется экран. */
         private const val WARMUP_DELAY_MS = 1_500L
         /** Столько модель держим в памяти после ответа: следующий вопрос ждать не будет. */

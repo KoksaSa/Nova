@@ -63,6 +63,9 @@ class AppContainer(private val context: Context) {
     /** Факты из открытых источников для ответов на любые вопросы: без ключей и настроек. */
     val research: ai.nova.core.skills.ResearchService by lazy { ai.nova.core.skills.ResearchService(http) }
 
+    /** Интернет-исследование: несколько запросов, независимые страницы и ссылки под ответом. */
+    val webResearch: ai.nova.core.web.ResearchManager by lazy { ai.nova.core.web.ResearchManager(http) }
+
     /** Клиент создаётся при первом запросе: его загрузка на старте съедала секунды и приводила к ANR. */
     val http: HttpClient by lazy {
         HttpClient(Android) {
@@ -427,6 +430,7 @@ class AppContainer(private val context: Context) {
         onExecuted = { actions, reply -> journal.log(actions, reply) },
         localChat = offlineLlm,
         research = research,
+        web = webResearch,
         habits = health,
         daySpend = ::daySpend,
         onPersona = { p -> appScope.launch { settings.setPersona(p.wire) } },

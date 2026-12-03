@@ -271,7 +271,7 @@ class VoiceController(
         val reply = engine.saveDictation(parts.joinToString(" "))
         _lastReply.value = reply
         if (source != InputSource.TEXT) runCatching { onVoiceReply(reply) }
-        if (settings.value.ttsEnabled) { _state.value = VoiceState.Speaking(reply.text); tts.speak(SpeechText.forSpeech(reply.text)) }
+        if (settings.value.ttsEnabled) { _state.value = VoiceState.Speaking(reply.text); tts.speak(SpeechText.forSpeech(reply.spokenText ?: reply.text)) }
         _state.value = VoiceState.Idle
         return reply
     }
@@ -461,7 +461,7 @@ class VoiceController(
         private const val TAG = "Voice"
         private const val MAX_FOLLOW_UPS = 30
         /** Сколько секунд ждём ответа, прежде чем честно сказать, что не успели. */
-        private const val PROCESS_TIMEOUT_MS = 50_000L
+        private const val PROCESS_TIMEOUT_MS = 100_000L
         /** В диктовке человек думает дольше: пауза до конца куска — 5 секунд. */
         private const val DICTATION_PAUSE_MS = 5000L
         /** Сколько пауз подряд завершают разговор. */
