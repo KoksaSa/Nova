@@ -38,9 +38,9 @@ object ResearchAnalyzer {
             val body = FactExtractor.clean(window(s.snippet, question, MAX_PER_SOURCE))
             if (body.length + 40 > budget) break
             budget -= body.length + 40
-            sb.append(i + 1).append(". ").append(s.title).append(" — ").append(s.site)
-            s.published?.let { sb.append(", ").append(it) }
-            sb.append('\n').append(body).append("\n")
+            // Заголовок страницы модели не показываем: она копирует его вместо ответа
+            // («Лучшие книги о космосе» вместо самих книг). Нужен только номер источника.
+            sb.append(i + 1).append('.').append('\n').append(body).append("\n")
         }
         return sb.toString().trim()
     }

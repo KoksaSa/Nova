@@ -215,6 +215,7 @@ object EntityResolver {
 
     /** Слова вопроса, которые прямо указывают на категорию: «кто такой», «сюжет», «чем питается». */
     private val ANIMAL_HINT = Regex("""(?iu)(?:птиц|животн|обитает|водится|питается|гнезд|птенц|самк|самец)""")
+    private val BOOK_HINT = Regex("""(?iu)(?:книг|почитать|прочитать|роман|повест|автор|литератур)""")
     private val WHO_HINT = Regex("""(?iu)(?:^|\s)кто\s+(?:это\s+)?так(?:ой|ая|ие)(?!\p{L})""")
     private val FICTION_HINT = Regex("""(?iu)(?:сюжет|актер|актёр|актрис|играет|играют|роль|роли|сезон|эпизод|сери[йя]|смотреть|вышел)""")
     private val PERSON_HINT = Regex("""(?iu)(?:биограф|родил|лет\s+назад|профессор|режиссер|режиссёр)""")
@@ -223,6 +224,9 @@ object EntityResolver {
     private fun hintOf(question: String, counts: Map<EntityKind, Int>): EntityKind? {
         if (question.isBlank()) return null
         if (ANIMAL_HINT.containsMatchIn(question)) return EntityKind.ANIMAL
+        // «Посоветуй почитать книгу про космос» — спрашивать «понятие или книга?» не нужно:
+        // человек уже сказал, что ему нужна книга.
+        if (BOOK_HINT.containsMatchIn(question) && (counts[EntityKind.BOOK] ?: 0) > 0) return EntityKind.BOOK
         if (FICTION_HINT.containsMatchIn(question)) {
             return if ((counts[EntityKind.SERIES] ?: 0) > 0) EntityKind.SERIES else EntityKind.FILM
         }
