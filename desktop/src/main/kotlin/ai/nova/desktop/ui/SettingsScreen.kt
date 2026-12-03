@@ -245,6 +245,16 @@ private fun VoiceSection(c: DesktopContainer, s: DesktopSettings.Values) {
             Hint("Микрофон — кнопка в чате или Ctrl+Пробел с любой вкладки. Речь распознаётся прямо на компьютере, без интернета.")
         }
         Panel {
+            SectionLabel("Ответы и интернет")
+            val mode = ai.nova.core.web.WebMode.of(s.webMode)
+            FlowChips(
+                options = ai.nova.core.web.WebMode.entries.map { it to it.title },
+                selected = mode,
+                onSelect = { picked -> c.settings.update { it.copy(webMode = picked.id) } },
+            )
+            Hint(mode.hint + " По умолчанию ${s.assistantName} отвечает своими знаниями и идёт в интернет только тогда, когда их не хватает.")
+        }
+        Panel {
             SectionLabel("Устройства")
             var devices by remember { mutableStateOf<Pair<List<AudioDevice>, List<AudioDevice>>?>(null) }
             var refresh by remember { mutableStateOf(0) }

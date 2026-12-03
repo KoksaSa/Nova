@@ -86,7 +86,7 @@ object RuQuery {
      * Многословные названия («Торговый центр Мега», «Баумана 5») остаются как есть.
      */
     fun placeForm(text: String): String {
-        val cleaned = clean(text).replace(Regex("""(?i)^(?:до|к|в|во|на)\s+"""), "")
+        val cleaned = clean(text).replace(Regex("""(?iu)^(?:до|к|в|во|на)\s+"""), "")
         if (cleaned.isEmpty()) return cleaned
         val words = cleaned.split(' ').filter { it.isNotBlank() }
         val kept = words.filterNot { isModifier(it) }

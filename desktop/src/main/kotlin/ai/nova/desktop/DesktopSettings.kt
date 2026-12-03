@@ -37,6 +37,9 @@ class DesktopSettings(private val file: File) {
         val voiceName: String = "",
         /** После ответа-вопроса продолжать слушать без нажатия. */
         val dialogMode: Boolean = true,
+
+        /** Как пользоваться интернетом: auto — сначала свои знания, research — с проверкой, off — без поиска. */
+        val webMode: String = "auto",
         /** «nova» — встроенный русский голос (как на телефоне), «windows» — синтезатор Windows. */
         val voiceMode: String = "nova",
         /** Встроенный голос: denis, irina, vera… */
@@ -132,6 +135,7 @@ class DesktopSettings(private val file: File) {
             p["speechRate"] = v.speechRate.toString()
             p["voiceName"] = v.voiceName
             p["dialogMode"] = v.dialogMode.toString()
+            p["webMode"] = v.webMode
             p["voiceMode"] = v.voiceMode
             p["novaVoice"] = v.novaVoice
             p["novaSpeed"] = v.novaSpeed.toString()
@@ -179,6 +183,7 @@ class DesktopSettings(private val file: File) {
             speechRate = p.getProperty("speechRate")?.toIntOrNull()?.coerceIn(-10, 10) ?: 0,
             voiceName = p.getProperty("voiceName").orEmpty(),
             dialogMode = p.getProperty("dialogMode")?.toBooleanStrictOrNull() ?: d.dialogMode,
+            webMode = p.getProperty("webMode") ?: d.webMode,
             voiceMode = p.getProperty("voiceMode")?.takeIf { it == "nova" || it == "windows" } ?: d.voiceMode,
             novaVoice = p.getProperty("novaVoice")?.ifBlank { null } ?: d.novaVoice,
             novaSpeed = p.getProperty("novaSpeed")?.toIntOrNull()?.coerceIn(70, 150) ?: d.novaSpeed,

@@ -64,6 +64,24 @@ internal fun ActionsPage(c: AppContainer, onBack: () -> Unit) {
             }
         }
 
+        item(key = "web-mode") {
+            SectionLabel("Ответы и интернет")
+            val mode = ai.nova.core.web.WebMode.of(settings.webMode)
+            Group {
+                ai.nova.core.web.WebMode.entries.forEachIndexed { i, option ->
+                    if (i > 0) GroupDivider(inset = 66.dp)
+                    RadioRow(option.title, option.hint, mode == option) {
+                        scope.launch { c.settings.setWebMode(option.id) }
+                    }
+                }
+            }
+            Hint(
+                "По умолчанию Нова отвечает тем, что знает сама, и идёт в интернет только когда сомневается " +
+                    "или нужны свежие данные. «С проверкой» — каждый вопрос о мире с источниками, «без интернета» — " +
+                    "только свои знания.",
+            )
+        }
+
         item(key = "maps") {
             SectionLabel("Карты для маршрутов")
             Group {

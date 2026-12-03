@@ -125,7 +125,7 @@ object LocalModels {
         out = out.replace(Regex("""(?is)</?think\b[^>]*>"""), "")
         // Рассуждения без тегов: заголовок «Thinking Process:» и абзац под ним.
         out = out.replace(
-            Regex("""(?is)^[ \t]*(?:thinking(?:\s+process)?|reasoning|анализ|рассуждени[ея]|размышлени[ея])[ \t]*[:：].*?(?=\n[ \t]*\n|\z)"""),
+            Regex("""(?ius)^[ \t]*(?:thinking(?:\s+process)?|reasoning|анализ|рассуждени[ея]|размышлени[ея])[ \t]*[:：].*?(?=\n[ \t]*\n|\z)"""),
             "",
         )
         return dropForeignPreamble(out).trim()

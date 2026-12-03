@@ -68,7 +68,7 @@ object Cooking {
             // Одна длинная строка — делим по предложениям.
             if (body.size == 1) clean.split(Regex("""(?<=[.!])\s+""")).filter { it.isNotBlank() } else listOf(clean)
         }.map { it.trim().trimEnd(';') }.filter { it.isNotEmpty() }
-        return Recipe(note.title.replace(Regex("""(?i)^рецепт[:\s]+"""), "").ifBlank { note.title }, ingredients, steps)
+        return Recipe(note.title.replace(Regex("""(?iu)^рецепт[:\s]+"""), "").ifBlank { note.title }, ingredients, steps)
     }
 
     /** Продолжение списка продуктов: пункт с маркером или короткая строка без точки; шаги заканчиваются точкой и не нумеруются как продукты. */

@@ -53,6 +53,8 @@ data class AssistantSettings(
     val newsCountry: String = "RU",
     /** Рубрики новостей: sport, tech, science, economy, culture, health, main. */
     val newsTopics: List<ai.nova.core.skills.NewsTopic> = listOf(ai.nova.core.skills.NewsTopic.MAIN),
+    /** Как пользоваться интернетом: сначала свои знания, поиск — только по нужде. */
+    val webMode: ai.nova.core.web.WebMode = ai.nova.core.web.WebMode.AUTO,
 ) {
     /** Что и как показывать в новостях — из настроек. */
     fun newsQuery() = ai.nova.core.skills.NewsQuery(
@@ -565,22 +567,22 @@ class AssistantEngine(
         )
         val history = (if (cfg.locked) emptyList() else localHistory()) + ChatMessage(ChatMessage.Role.USER, text)
         val base = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt)
-        var found = lookUp(text)
+        // Модель — мозг: сначала отвечает сама. Материалы из интернета нужны только в режиме проверки.
+        var found = if (wantsResearch(text, cfg)) lookUp(text, force = true, mode = cfg.webMode) else null
         var out = askModel(lc, base, history, text, found?.sources.orEmpty())
         // Модель сама решила, что нужны свежие данные: ищем именно то, что она попросила.
         // Просьба про интернет уже с материалами на руках смысла не имеет — второй заход только тормозит.
-        searchRequest(out)?.let { query ->
-            if (found == null) {
-                Logger.i(TAG, "модель попросила поиск: «$query»")
-                found = lookUp(query, force = true)
-                out = askModel(lc, base, history, query, found?.sources.orEmpty()) ?: out
-            } else {
-                out = stripSearchRequest(out)
-            }
+        val asked = searchRequest(out)
+        if (asked != null && found == null) {
+            Logger.i(TAG, "модель попросила поиск: «$asked»")
+            found = lookUp(asked, force = true, mode = cfg.webMode)
+            out = if (found == null) stripSearchRequest(out) else askModel(lc, base, history, asked, found.sources) ?: stripSearchRequest(out)
+        } else if (asked != null) {
+            out = stripSearchRequest(out)
         }
         // «Не знаю» — не ответ: сначала пробуем интернет, и только потом сдаёмся.
         if (out == null || looksLikeRefusal(out) || looksUnsure(out)) {
-            val searched = if (found?.sources.isNullOrEmpty()) lookUp(text, force = true) else found
+            val searched = if (found?.sources.isNullOrEmpty()) lookUp(text, force = true, mode = cfg.webMode) else found
             if (!searched?.sources.isNullOrEmpty()) {
                 found = searched
                 out = askModel(lc, base, history, text, searched.sources) ?: out
@@ -639,7 +641,13 @@ class AssistantEngine(
      * Сначала — многоисточниковое исследование (несколько запросов и независимых страниц). Если оно
      * ничего не дало, остаются короткие факты Википедии и DuckDuckGo: так ответ есть даже на медленной сети.
      */
-    private suspend fun lookUp(question: String, force: Boolean = false): ai.nova.core.web.ResearchManager.Research? {
+    private suspend fun lookUp(
+        question: String,
+        force: Boolean = false,
+        mode: ai.nova.core.web.WebMode = ai.nova.core.web.WebMode.AUTO,
+    ): ai.nova.core.web.ResearchManager.Research? {
+        // Режим «без интернета»: никаких запросов вообще, даже если модель просит.
+        if (mode == ai.nova.core.web.WebMode.OFF) return null
         if (!force && !looksLikeWorldQuestion(question)) return null
         if (web == null && research == null) return null
         val deep = web?.let { manager ->
@@ -682,6 +690,16 @@ class AssistantEngine(
             notes = emptyList(),
             online = true,
         )
+    }
+
+    /**
+     * Человек прямо просит проверить: «поищи в интернете», «исследуй». Тогда не ждём решения модели,
+     * а сразу приносим материалы — он этого и хотел. В режиме «без интернета» просьба игнорируется.
+     */
+    private fun wantsResearch(text: String, cfg: AssistantSettings): Boolean {
+        if (cfg.webMode == ai.nova.core.web.WebMode.OFF) return false
+        if (cfg.webMode == ai.nova.core.web.WebMode.RESEARCH) return true
+        return RESEARCH_HINT.containsMatchIn(RuTokenizer.normalize(text))
     }
 
     /** Ответ без служебной строки «ПОИСК: …»: если кроме неё ничего нет — null, ответа нет. */
@@ -747,18 +765,36 @@ class AssistantEngine(
         // История — тот же разговор с Новой, что и на телефоне: после перезапуска «а почему он?»
         // должно пониматься так же. На блокировке историю не отдаём: в ней могут быть личные данные.
         val history = (if (cfg.locked) emptyList() else localHistory()) + ChatMessage(ChatMessage.Role.USER, text)
-        var found = lookUp(text)
-        val answer = try {
+        // Модель отвечает первой: свои знания — основной источник, интернет — подспорье.
+        suspend fun ask(question: String, materials: ai.nova.core.web.ResearchManager.Research?): String? = try {
             provider.complete(
-                AIRequest(system = withMaterials(base, text, found), messages = history, maxTokens = ANSWER_TOKENS),
+                AIRequest(system = withMaterials(base, question, materials), messages = history, maxTokens = ANSWER_TOKENS),
             ).text.trim()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Logger.w(TAG, "Разговорный ответ не получился", e)
-            return null
+            null
         }
-        if (answer.isEmpty() || looksLikeRefusal(answer)) return localAnswer(text, cfg)
+        var found = if (wantsResearch(text, cfg)) lookUp(text, force = true, mode = cfg.webMode) else null
+        var answer = ask(text, found)
+        val asked = searchRequest(answer)
+        if (asked != null && found == null) {
+            Logger.i(TAG, "модель попросила поиск: «$asked»")
+            found = lookUp(asked, force = true, mode = cfg.webMode)
+            answer = if (found == null) stripSearchRequest(answer) else ask(asked, found) ?: stripSearchRequest(answer)
+        } else if (asked != null) {
+            answer = stripSearchRequest(answer)
+        }
+        // Не знает или сомневается — вот теперь идём проверять, а не выдумывать.
+        if (answer.isNullOrEmpty() || looksLikeRefusal(answer) || looksUnsure(answer)) {
+            val searched = if (found?.sources.isNullOrEmpty()) lookUp(text, force = true, mode = cfg.webMode) else found
+            if (!searched?.sources.isNullOrEmpty()) {
+                found = searched
+                answer = ask(text, searched) ?: answer
+            }
+        }
+        if (answer.isNullOrEmpty() || looksLikeRefusal(answer)) return localAnswer(text, cfg)
         val sources = found?.sources.orEmpty()
         val clean = unverifiedNote(answer, found)
         return AssistantReply(
@@ -2221,13 +2257,23 @@ class AssistantEngine(
          * телефон успевает договорить его вслух.
          */
         private const val ANSWER_TOKENS = 550
-        /** «ПОИСК: запрос» — так модель сама просит свежие данные. */
-        private val SEARCH_REQUEST = Regex("""(?im)(?:^|\s)\[?поиск\s*[:：]\s*(.{2,120}?)\]?(?:\s|$|\.)""")
+        /** Явная просьба проверить: поиск уместен сразу, не дожидаясь решения модели. */
+        private val RESEARCH_HINT = Regex(
+            """(?iu)(?:поищи|поискать|исследуй|изучи подробно|разберись подробно|проверь информацию|""" +
+                """(?:найди|посмотри|проверь|глянь|поищи)\s+(?:это\s+)?в\s+(?:интернете|сети|гугле)|""" +
+                """что пишут в интернете)""",
+        )
+        /**
+         * «ПОИСК: запрос» — так модель сама просит свежие данные.
+         *
+         * В JVM флаг `(?i)` без `(?u)` не сворачивает регистр кириллицы, поэтому «ПОИСК:» иначе не ловился.
+         */
+        private val SEARCH_REQUEST = Regex("""(?imu)(?:^|\s)\[?поиск\s*[:：]\s*(.{2,120}?)\]?(?:\s|$|\.)""")
         /** Модель не уверена — повод проверить в интернете. */
         private val UNSURE = Regex(
-            """(?:не\\s+знаю|не\\s+уверен\\w*|не\\s+могу\\s+(?:ответить|сказать|подтвердить)|""" +
-                """у\\s+меня\\s+нет\\s+(?:информации|данных)|информации\\s+(?:нет|не\\s+хватает)|""" +
-                """не\\s+располагаю|мне\\s+неизвестно|затрудняюсь\\s+ответить)""",
+            """(?iu)(?:не\s+знаю|не\s+уверен\w*|не\s+могу\s+(?:ответить|сказать|подтвердить)|""" +
+                """у\s+меня\s+нет\s+(?:информации|данных)|информации\s+(?:нет|не\s+хватает)|""" +
+                """не\s+располагаю|мне\s+неизвестно|затрудняюсь\s+ответить)""",
         )
         /** Пометка к ответу, который не удалось проверить по интернету. */
         private const val NOT_VERIFIED = "Проверить в интернете сейчас не удалось, так что это без проверки."

@@ -512,6 +512,7 @@ class AppContainer(private val context: Context) {
             newsScope = ai.nova.core.skills.NewsScope.of(it.newsScope),
             newsCity = it.newsCity.takeIf { c -> c.isNotBlank() } ?: it.city.takeIf { c -> c.isNotBlank() },
             newsTopics = ai.nova.core.skills.NewsQuery.topicsOf(it.newsTopics),
+            webMode = ai.nova.core.web.WebMode.of(it.webMode),
         )
     }
 

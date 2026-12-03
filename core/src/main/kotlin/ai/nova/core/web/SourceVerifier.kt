@@ -18,7 +18,7 @@ object SourceVerifier {
         "wikipedia.org", "britannica.com", "who.int", "un.org", "nasa.gov", "roscosmos.ru",
         ".gov", ".edu", "ria.ru", "tass.ru", "interfax.ru", "bbc.com", "reuters.com", "kommersant.ru",
     )
-    private val JUNK_TITLE = Regex("""(?i)^(?:главная|войти|подписаться|реклама|меню|ещё|еще)$""")
+    private val JUNK_TITLE = Regex("""(?iu)^(?:главная|войти|подписаться|реклама|меню|ещё|еще)$""")
 
     /** Сколько ссылок одного сайта допускаем: два адреса — уже разные страницы, но не «несколько источников». */
     private const val PER_SITE = 2

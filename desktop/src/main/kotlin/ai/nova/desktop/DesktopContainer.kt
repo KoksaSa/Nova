@@ -215,6 +215,7 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         AssistantSettings(
             assistantName = it.assistantName, useAI = aiReady, dialogMode = it.dialogMode,
             userName = it.userName.ifBlank { null }, city = it.city.ifBlank { null }, persona = Persona.of(it.persona),
+            webMode = ai.nova.core.web.WebMode.of(it.webMode),
         )
     }
 

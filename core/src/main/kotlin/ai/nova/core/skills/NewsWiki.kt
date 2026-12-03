@@ -403,7 +403,7 @@ class WikiService(private val http: HttpClient) {
         for (title in titles) {
             val url = "https://ru.wikibooks.org/w/index.php?title=${title.replace(' ', '_').encodeURLParameter()}&action=raw"
             val raw = runCatching { http.fetchText(url) }.getOrNull()?.takeIf { it.length > 40 } ?: continue
-            if (Regex("""(?i)^\s*#(?:перенаправление|redirect)""").containsMatchIn(raw)) continue
+            if (Regex("""(?iu)^\s*#(?:перенаправление|redirect)""").containsMatchIn(raw)) continue
             val section = recipeSection(raw) ?: raw
             val text = cleanWikitext(section).take(MAX_RECIPE)
             if (text.length < 80) continue

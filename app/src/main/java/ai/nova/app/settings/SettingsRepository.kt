@@ -211,6 +211,8 @@ data class AppSettings(
     val shoppingMarketplaces: String = "",
     /** Новости: регион — world, country или city. */
     val newsScope: String = "world",
+    /** Как пользоваться интернетом: auto — сначала свои знания, research — с проверкой, off — без поиска. */
+    val webMode: String = "auto",
     /** Город для новостей (если выбран регион «Город»); пусто — город из настроек. */
     val newsCity: String = "",
     /** Рубрики новостей через запятую: main, economy, tech, science, sport, culture, health. */
@@ -297,6 +299,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) : ProfileSync 
         val musicApp = stringPreferencesKey("music_app")
         val shoppingMarketplaces = stringPreferencesKey("shopping_marketplaces")
         val newsScope = stringPreferencesKey("news_scope")
+        val webMode = stringPreferencesKey("web_mode")
         val newsCity = stringPreferencesKey("news_city")
         val newsTopics = stringPreferencesKey("news_topics")
         val shoppingMemory = booleanPreferencesKey("shopping_memory")
@@ -420,6 +423,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) : ProfileSync 
             musicApp = p[K.musicApp].orEmpty(),
             shoppingMarketplaces = p[K.shoppingMarketplaces].orEmpty(),
             newsScope = p[K.newsScope] ?: "world",
+            webMode = p[K.webMode] ?: "auto",
             newsCity = p[K.newsCity].orEmpty(),
             newsTopics = p[K.newsTopics] ?: "main",
             shoppingMemory = p[K.shoppingMemory] ?: true,
@@ -536,6 +540,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) : ProfileSync 
     suspend fun setShoppingMarketplaces(v: String) = store.edit { it[K.shoppingMarketplaces] = v }
     suspend fun setShoppingMemory(v: Boolean) = store.edit { it[K.shoppingMemory] = v }
     suspend fun setNewsScope(v: String) = store.edit { it[K.newsScope] = v }
+    suspend fun setWebMode(v: String) = store.edit { it[K.webMode] = v }
     suspend fun setNewsCity(v: String) = store.edit { it[K.newsCity] = v }
     suspend fun setNewsTopics(v: String) = store.edit { it[K.newsTopics] = v }
     suspend fun setWeeklyReview(v: Boolean) = store.edit { it[K.weeklyReview] = v }
