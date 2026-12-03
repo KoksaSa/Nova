@@ -24,6 +24,21 @@ val appVersion: String = providers.gradleProperty("nova.desktopVersion").orNull
 /** Номер версии для установщика: только цифры «X.Y.Z» (так требует MSI); «2.9.0-beta.1» → «2.9.0». */
 val desktopVersion = appVersion.substringBefore('-')
 
+/**
+ * Коммит сборки: по нему видно, какая именно сборка установлена у человека.
+ * Без него «версия 2.13.0» не отличить от старой копии Nova, которая осталась на компьютере.
+ */
+val buildCommit: String = System.getenv("GITHUB_SHA")?.take(7)?.takeIf { it.isNotBlank() }
+    ?: runCatching {
+        val proc = ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+            .directory(rootProject.projectDir)
+            .redirectErrorStream(true)
+            .start()
+        val out = proc.inputStream.bufferedReader().readText().trim()
+        if (proc.waitFor() == 0) out.takeIf { it.isNotBlank() } else null
+    }.getOrNull()
+    ?: ""
+
 /** Версия в ресурсы: её показывает «О программе» и по ней ищутся обновления. */
 val versionResourceDir = layout.buildDirectory.dir("generated/version-resources").get().asFile
 val writeVersionResource = tasks.register("writeVersionResource") {
@@ -31,6 +46,7 @@ val writeVersionResource = tasks.register("writeVersionResource") {
     val out = File(versionResourceDir, "ai/nova/desktop/version.properties")
     val supabaseOut = File(versionResourceDir, "ai/nova/desktop/supabase.properties")
     inputs.property("version", appVersion)
+    inputs.property("commit", buildCommit)
     inputs.property("supabaseUrl", supabaseUrl)
     inputs.property("supabaseKey", supabaseAnonKey)
     outputs.file(out)
@@ -38,7 +54,7 @@ val writeVersionResource = tasks.register("writeVersionResource") {
     doLast {
         out.parentFile.mkdirs()
         // Только латиница и цифры: файл читается как ISO-8859-1.
-        out.writeText("version=$appVersion\n")
+        out.writeText("version=$appVersion\ncommit=$buildCommit\n")
         supabaseOut.writeText("url=$supabaseUrl\nkey=$supabaseAnonKey\n")
     }
 }

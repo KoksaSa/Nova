@@ -12,13 +12,22 @@ import java.util.Properties
 object AppVersion {
     private const val PATH = "/ai/nova/desktop/version.properties"
 
-    val current: String = fromResources()
+    val current: String = fromResources("version")
         ?: System.getProperty("jpackage.app-version")?.takeIf { it.isNotBlank() }
         ?: "dev"
 
-    private fun fromResources(): String? = runCatching {
+    /** Короткий коммит сборки: «3.8.1 · c5ad943». Пусто у старой сборки без этих данных. */
+    val commit: String = fromResources("commit").orEmpty()
+
+    /** Путь к запущенной программе: у старой копии Nova он другой, и это видно в «О программе». */
+    val path: String = System.getProperty("jpackage.app-path").orEmpty()
+
+    /** «3.8.1 · c5ad943» — то, что показываем человеку. */
+    val full: String = if (commit.isBlank()) current else "$current · $commit"
+
+    private fun fromResources(key: String): String? = runCatching {
         AppVersion::class.java.getResourceAsStream(PATH)?.use { stream ->
-            Properties().apply { load(stream) }.getProperty("version")?.trim()?.takeIf { it.isNotEmpty() }
+            Properties().apply { load(stream) }.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
         }
     }.getOrNull()
 }

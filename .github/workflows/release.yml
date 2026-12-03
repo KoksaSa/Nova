@@ -158,6 +158,10 @@ jobs:
             Компьютерная версия для Windows: установщик `nova-${{ steps.v.outputs.version }}-windows-x64.msi`
             в ассетах этого же релиза.
 
+            Если после установки в «Настройки → О программе» осталась прежняя версия — на компьютере
+            живёт старая копия Нова другой установки. Удалите её в «Программы и компоненты» и запустите
+            новую: записи и настройки сохраняются в папке данных.
+
   # Компьютерная версия: jpackage собирает MSI только на Windows, поэтому отдельная задача после APK.
   windows:
     name: Windows client (MSI)
@@ -220,6 +224,32 @@ jobs:
           MSI="$(ls desktop/build/compose/binaries/main/msi/*.msi | head -1)"
           cp "$MSI" "dist/windows/nova-${{ steps.v.outputs.version }}-windows-x64.msi"
           ls -la dist/windows
+
+      # Проверка «правильной версии»: в собранной программе должен быть тот же номер и коммит,
+      # иначе установщик уедет в релиз со старой копией внутри (так и выходило «2.13.0»).
+      - name: Verify installer carries the release version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ steps.v.outputs.version }}"
+          $jar = Get-ChildItem "desktop/build/compose/binaries/main/app/Nova/app/desktop-*.jar" | Select-Object -First 1
+          if (-not $jar) { throw "Не нашёл desktop-*.jar в образе программы" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($jar.FullName)
+          try {
+            $entry = $zip.GetEntry("ai/nova/desktop/version.properties")
+            if (-not $entry) { throw "В программе нет version.properties — «О программе» покажет чужую версию" }
+            $reader = New-Object System.IO.StreamReader($entry.Open())
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+          } finally { $zip.Dispose() }
+          Write-Host $text
+          $map = @{}
+          foreach ($line in ($text -split "`r?`n")) {
+            if ($line -match "^([a-z]+)=(.*)$") { $map[$matches[1]] = $matches[2].Trim() }
+          }
+          if ($map["version"] -ne $version) { throw "В установщике версия '$($map['version'])', а релиз $version" }
+          if ($map["commit"] -notmatch "^[0-9a-f]{7,}$") { throw "В установщике нет коммита сборки: '$($map['commit'])'" }
+          Write-Host "Версия и коммит совпадают с релизом"
 
       # Релиз уже создан задачей apk: установщик просто дописывается в ассеты.
       - name: Attach installer to release

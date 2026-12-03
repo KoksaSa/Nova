@@ -75,6 +75,7 @@ import ai.nova.core.ai.AIProviderType
 import ai.nova.core.assistant.Persona
 import ai.nova.core.backup.BackupCodec
 import ai.nova.core.model.Routine
+import ai.nova.desktop.AppVersion
 import ai.nova.desktop.Autostart
 import ai.nova.desktop.DesktopContainer
 import ai.nova.desktop.DesktopSettings
@@ -614,7 +615,12 @@ private fun AboutSection(c: DesktopContainer, s: DesktopSettings.Values) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Panel {
             SectionLabel("Обновления")
-            Text("${s.assistantName} для Windows · версия ${c.updates.current}", style = MaterialTheme.typography.bodyMedium)
+            Text("${s.assistantName} для Windows · версия ${AppVersion.full}", style = MaterialTheme.typography.bodyMedium)
+            // Старая копия Nova (другая установка) живёт отдельно и продолжает предлагать обновление:
+            // путь к программе сразу показывает, что запущено на самом деле.
+            if (AppVersion.path.isNotBlank()) {
+                Text("Программа: ${AppVersion.path}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 2.dp))
+            }
             Text(
                 when (val u = update) {
                     UpdateChecker.State.Idle -> "Проверяю обновления раз в день при запуске."
@@ -625,6 +631,14 @@ private fun AboutSection(c: DesktopContainer, s: DesktopSettings.Values) {
                 },
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp),
             )
+            if (update is UpdateChecker.State.Available) {
+                Text(
+                    "Если после установки версия наверху не изменилась — запущена другая копия Нова. " +
+                        "Откройте «Программы и компоненты», удалите старую Nova и запустите новую с ярлыка.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 12.dp)) {
                 (update as? UpdateChecker.State.Available)?.let { u ->
                     AccentButton("Скачать ${u.version}", { openUrl(u.url) }, icon = Icons.Rounded.Download)
