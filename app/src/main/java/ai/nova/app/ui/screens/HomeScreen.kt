@@ -610,16 +610,18 @@ fun ChatScreen(vm: HomeViewModel, onMic: () -> Unit, onBack: () -> Unit, keyboar
                 items(messages, key = { it.id }) { m ->
                     val z = m.createdAt.atZone(zone)
                     val time = remember(m.id) { "%02d:%02d".format(z.hour, z.minute) }
-                    MessageBubble(m.content, m.role == MessageRole.USER, time, fresh = m.id == lastId)
+                    // Волна — только под тем ответом, который Нова произносит прямо сейчас.
+                    val reading = ui.stage == VoiceStage.ANSWERING && m.id == lastId && m.role != MessageRole.USER
+                    MessageBubble(m.content, m.role == MessageRole.USER, time, fresh = m.id == lastId, reading = reading)
                 }
-            }
-            // Пока модель молчит — «думаю», как только пошёл текст — он печатается в пузыре на глазах.
-            if (ui.stage == VoiceStage.PROCESSING && draft.isBlank()) {
-                item(key = "thinking") { ThinkingBubble() }
             }
             // Готовый ответ уже в истории — живой пузырь убираем сразу, иначе текст виден дважды
             // и копия пропадает только через мгновение, когда очистится черновик.
             val answered = history.lastOrNull()?.role == MessageRole.ASSISTANT
+            // Пока модель молчит — точки: ответ ещё ищется и готовится.
+            if (ui.stage == VoiceStage.PROCESSING && draft.isBlank() && !answered) {
+                item(key = "thinking") { ThinkingBubble() }
+            }
             if (!answered && draft.isNotBlank() &&
                 (ui.stage == VoiceStage.PROCESSING || ui.stage == VoiceStage.ANSWERING)
             ) {
@@ -669,17 +671,31 @@ private fun ChatHeader(name: String, ui: VoiceUi, onBack: () -> Unit) {
             VoiceStage.IDLE -> successColor()
         }
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            // Индикатор говорит сам за себя: вращение — ищет ответ, волна — читает вслух.
+            when (ui.stage) {
+                VoiceStage.PROCESSING -> ThinkingPulse(color = amberColor(), size = 14.dp)
+                VoiceStage.ANSWERING -> SpeakingWave(color = amberColor(), bars = 4, height = 12.dp)
+                else -> Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            }
         }
         Column(Modifier.weight(1f).padding(start = NovaSpace.m)) {
             Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                if (ui.stage == VoiceStage.IDLE) "На связи" else ui.title,
-                style = captionStyle(),
-                color = if (ui.stage == VoiceStage.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            // Слова «Думаю» и «Говорю» не пишем: процесс и так виден по индикатору слева.
+            val note = when (ui.stage) {
+                VoiceStage.IDLE -> "На связи"
+                VoiceStage.LISTENING, VoiceStage.RECOGNISING -> ui.title
+                VoiceStage.ERROR -> ui.title
+                VoiceStage.PROCESSING, VoiceStage.ANSWERING -> ""
+            }
+            if (note.isNotBlank()) {
+                Text(
+                    note,
+                    style = captionStyle(),
+                    color = if (ui.stage == VoiceStage.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -879,7 +895,7 @@ private fun DayHeader(day: java.time.LocalDate) {
  * Ответ Новы разбирается как Markdown, поэтому списки и ссылки приходят читаемыми.
  */
 @Composable
-private fun MessageBubble(text: String, mine: Boolean, time: String?, fresh: Boolean = false) {
+private fun MessageBubble(text: String, mine: Boolean, time: String?, fresh: Boolean = false, reading: Boolean = false) {
     // Появление — только прозрачностью и сдвигом: AnimatedVisibility начинает элемент с нулевой высоты,
     // и LazyColumn теряет высоту всего разговора — список не прокручивается к последнему сообщению.
     val appear = remember { Animatable(if (fresh) 0f else 1f) }
@@ -916,6 +932,14 @@ private fun MessageBubble(text: String, mine: Boolean, time: String?, fresh: Boo
             }
             time?.let {
                 Text(it, style = captionStyle(), modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+            }
+            // Говорит вслух: волна под ответом — единственный признак, слова «говорю» не нужны.
+            if (reading) {
+                SpeakingWave(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    height = 12.dp,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                )
             }
         }
     }
@@ -1016,11 +1040,6 @@ private fun ThinkingBubble() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ThinkingPulse(color = MaterialTheme.colorScheme.onSurfaceVariant, size = 16.dp)
-            Text(
-                "думаю…",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }

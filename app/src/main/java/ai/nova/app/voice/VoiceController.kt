@@ -378,6 +378,12 @@ class VoiceController(
         var endedByStopWord = false
         interrupted.set(false)
         var foreignLanguage: String? = null
+        // «Говорю» — ровно с началом озвучки, а не с первым куском текста. Иначе у готовых и
+        // облачных ответов (текст приходит целиком) состояние «думаю» висело всё время, пока
+        // Нова уже читала ответ вслух.
+        fun markSpeaking() {
+            if (willSpeak && _state.value !is VoiceState.Speaking) _state.value = VoiceState.Speaking(written.toString())
+        }
         val reply = coroutineScope {
             val queue = Channel<String>(Channel.UNLIMITED)
             val raw = StringBuilder()
@@ -399,6 +405,7 @@ class VoiceController(
                     for (sentence in queue) {
                         if (interrupted.get() || !settings.value.ttsEnabled) break
                         val forSpeech = SpeechText.forSpeech(sentence)
+                        markSpeaking()
                         runCatching { tts.speak(forSpeech) }
                     }
                 } finally {
@@ -425,8 +432,6 @@ class VoiceController(
                             firstWords = false
                             ai.nova.core.util.Logger.d("Voice", "первые слова через ${System.currentTimeMillis() - askedAt} мс")
                         }
-                        // «Говорит» — только когда текст и правда читается вслух.
-                        if (willSpeak) _state.value = VoiceState.Speaking(written.toString())
                     }
                 } ?: run {
                     runCatching { onStop() }
