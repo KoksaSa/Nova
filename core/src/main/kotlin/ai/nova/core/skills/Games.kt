@@ -245,6 +245,12 @@ sealed class Game {
                 """(?:,?\s+ты\s+победил[аи]?)?[.!,\s]*$""",
         )
 
+        /** Реплики, которые бывают только в игре: «Играем в города», «Мой город: Казань», «на букву «К»». */
+        private val GAME_MARKERS = ai.nova.core.nlp.Rx.of(
+            """(?iu)(?:играем\s+в\s+города|мой\s+город:|вам\s+на\s+букву|начинаю:\s|""" +
+                """загадал[аи]?\s+(?:тебе\s+)?число|угадай\s+число|подсказка:|угадали!|правильно:)""",
+        )
+
         private val STOP_GAME = ai.nova.core.nlp.Rx.of(
             """(?iu)^(?:хватит|стоп|закончим|конец\s+игры|надоело|всё|все|выход)(?![\p{L}\p{N}])""",
         )
@@ -268,6 +274,9 @@ sealed class Game {
          * засчитывая слово как город.
          */
         fun isSurrender(text: String) = SURRENDER.containsMatchIn(text.trim())
+
+        /** След игры в истории разговора: по нему видно, что игра шла, даже если её состояние потеряно. */
+        fun markerIn(text: String) = GAME_MARKERS.containsMatchIn(text)
 
         /** Отказ от игры и просьбы прекратить: «хватит», «стоп», «надоело». */
         fun isGiveUp(text: String) = isSurrender(text) || STOP_GAME.containsMatchIn(text.trim())

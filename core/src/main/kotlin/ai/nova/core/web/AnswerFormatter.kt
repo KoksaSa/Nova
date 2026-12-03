@@ -8,8 +8,8 @@ package ai.nova.core.web
  */
 object AnswerFormatter {
     /** Что видно под ответом: сам ответ и ссылки на использованные страницы. */
-    fun display(answer: String, sources: List<WebSource>): String {
-        val clean = structure(tidy(answer))
+    fun display(answer: String, sources: List<WebSource>, kind: EntityKind? = null): String {
+        val clean = structure(tidy(answer), kind)
         val block = CitationManager.block(sources)
         return if (block.isEmpty()) clean else clean + "\n\n" + block
     }
@@ -18,15 +18,90 @@ object AnswerFormatter {
      * Ответ по разделам, как в хорошей справке: определение отдельной строкой, дальше абзацы
      * по два предложения. Маленькая модель пишет одну длинную простыню — глазами её читать тяжело.
      * Разметка, которую модель расставила сама, не трогаем.
+     *
+     * Если категория предмета известна ([kind]), предложения раскладываются по разделам справки —
+     * маленькая модель просит их в промпте, но почти никогда не ставит сама.
      */
-    fun structure(text: String): String {
+    fun structure(text: String, kind: EntityKind? = null): String {
         if (text.isBlank() || text.contains("**") || text.contains('\n')) return text
         val sentences = SENTENCE.split(text).map { it.trim() }.filter { it.isNotEmpty() }
         if (sentences.size < 3) return text
         val head = boldTerm(sentences.first())
+        val sections = laidOut(sentences.drop(1), kind)
+        if (sections != null) return "$head\n\n$sections"
         val rest = sentences.drop(1).chunked(2).joinToString("\n\n") { it.joinToString(" ") }
         return "$head\n\n$rest"
     }
+
+    /** Раздел справки: заголовок и слова, по которым видно, что предложение — про него. */
+    private class Section(val title: String, val cues: List<String>)
+
+    /**
+     * Предложения по разделам справки. Возвращает null, если разложить не на что: заголовок
+     * над одним абзацем только мешает читать.
+     */
+    private fun laidOut(sentences: List<String>, kind: EntityKind?): String? {
+        val plan = sections(kind)
+        if (plan.isEmpty()) return null
+        val buckets = LinkedHashMap<Section, MutableList<String>>()
+        var last: Section? = null
+        for (sentence in sentences) {
+            val t = sentence.lowercase().replace('ё', 'е')
+            val section = plan.firstOrNull { s -> s.cues.any { t.contains(it) } } ?: last ?: plan.first()
+            buckets.getOrPut(section) { ArrayList() } += sentence
+            last = section
+        }
+        val filled = plan.mapNotNull { s -> buckets[s]?.let { s to it } }
+        if (filled.isEmpty()) return null
+        return filled.joinToString("\n\n") { (s, list) -> "**${s.title}.** " + list.joinToString(" ") }
+    }
+
+    /** Разделы справки для категории предмета: у сериала нет «образа жизни», у птицы — «актёров». */
+    private fun sections(kind: EntityKind?): List<Section> = when (kind) {
+        null, EntityKind.UNKNOWN -> emptyList()
+        EntityKind.ANIMAL -> listOf(
+            Section("Внешний вид", APPEARANCE),
+            Section("Образ жизни и питание", LIVING),
+            Section("Где встречается", HABITAT),
+        )
+        EntityKind.SERIES, EntityKind.FILM, EntityKind.BOOK, EntityKind.GAME -> listOf(
+            Section("О чём", ABOUT),
+            Section("Герои и актёры", HEROES),
+            Section("Где смотреть или читать", WHERE),
+        )
+        EntityKind.PERSON -> listOf(
+            Section("Биография", BIO),
+            Section("Чем известен", FAME),
+        )
+        EntityKind.PLACE -> listOf(
+            Section("Где находится", LOCATION),
+            Section("Чем известно", FAME),
+        )
+        EntityKind.SUBJECT -> listOf(
+            Section("Что это", ABOUT),
+            Section("Значение", MEANING),
+        )
+        else -> listOf(Section("Подробности", ABOUT))
+    }
+
+    private val APPEARANCE = listOf(
+        "внешн", "размер", "длин", "вес", "грамм", "окрас", "оперен", "перь", "клюв", "хвост",
+        "крыл", "голов", "лап", " сантиметр", " см", "перьями",
+    )
+    private val LIVING = listOf(
+        "пита", "корм", "охот", "рыб", "ловит", "гнезд", "размнож", "птенц", "потомств",
+        "образ жизн", "зимует", "перелет", "живет", "поведен", "самк", "самец",
+    )
+    private val HABITAT = listOf(
+        "обита", "встреча", "распростран", "ареал", "селит", "берег", "водоем", "рек", "озер", "странах",
+    )
+    private val ABOUT = listOf("о чем", "сюжет", "рассказыва", "истори", "повествует", "фильм", "сериал", "книга")
+    private val HEROES = listOf("геро", "актер", "актрис", "роли", "играет", "персонаж", "снимал")
+    private val WHERE = listOf("смотреть", "читать", "платформ", "канал", "сезон", "вышел", "экранах")
+    private val BIO = listOf("родил", "детств", "образова", "семь", "жена", "муж", "умер", "жизн")
+    private val FAME = listOf("извест", "создал", "автор", "награ", "стал", "счита", "знамен", "достопримеч")
+    private val LOCATION = listOf("находит", "располож", "гранич", "населен", "км", "столиц", "регион")
+    private val MEANING = listOf("значен", "важн", "влия", "использу", "применя", "позволя")
 
     /** «Зимородок – это птица…» → «**Зимородок** – это птица…»: термин в начале ответа видно сразу. */
     private fun boldTerm(sentence: String): String {

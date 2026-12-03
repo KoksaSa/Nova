@@ -221,6 +221,36 @@ class WebResearchTest {
         assertTrue(shown.startsWith("**Зимородок** — мелкая птица."), shown)
     }
 
+    /** Маленькая модель пишет простынёй: разделы справки расставляем сами, по словам-подсказкам. */
+    @Test
+    fun ответПоПтицеРаскладываетсяПоРазделам() {
+        val answer = "Обыкновенный зимородок – маленькая и прекрасная птица. " +
+            "Ее крыло имеет длину 7–8 см, а вес составляет от 25 до 45 грамм. " +
+            "Окраска оперения сверху блестящая, голубовато-зеленая, а снизу – ржаво-рыжая. " +
+            "Питается мелкой рыбой, которую ловит, ныряя в воду. " +
+            "Обитает по берегам рек Европы и Азии."
+        val shown = AnswerFormatter.display(answer, emptyList(), ai.nova.core.web.EntityKind.ANIMAL)
+        assertTrue(shown.startsWith("**Обыкновенный зимородок** – маленькая"), shown)
+        assertTrue(shown.contains("**Внешний вид.** Ее крыло имеет длину"), shown)
+        assertTrue(shown.contains("**Образ жизни и питание.** Питается мелкой рыбой"), shown)
+        assertTrue(shown.contains("**Где встречается.** Обитает по берегам"), shown)
+        // Разделы идут в порядке справки, а не в порядке предложений модели.
+        assertTrue(shown.indexOf("Внешний вид") < shown.indexOf("Образ жизни"), shown)
+        assertTrue(shown.indexOf("Образ жизни") < shown.indexOf("Где встречается"), shown)
+    }
+
+    @Test
+    fun ответПроСериалРаскладываетсяПоДругимРазделам() {
+        val answer = "Зимородок — турецкий сериал. Сюжет рассказывает о семье Кёклюдже. " +
+            "Главные роли играют Афра Сарачоглу и Мерт Рамазан Демир. Смотреть его можно на платформе Netflix."
+        val shown = AnswerFormatter.display(answer, emptyList(), ai.nova.core.web.EntityKind.SERIES)
+        assertTrue(shown.contains("**О чём.**"), shown)
+        assertTrue(shown.contains("**Герои и актёры.**"), shown)
+        assertTrue(shown.contains("**Где смотреть или читать.**"), shown)
+        // Про птицу в ответе о сериале нет ни слова.
+        assertFalse(shown.contains("Внешний вид"), shown)
+    }
+
     @Test
     fun ответСРазделамиНеПереформатируется() {
         val answer = "**Зимородок** — птица.\n\n**Внешний вид.** Яркое оперение. Длинный клюв."

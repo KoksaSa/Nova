@@ -594,7 +594,7 @@ class AssistantEngine(
         // Черновик модели не показываем сразу: сначала проверяем, что он держится на источниках.
         val grounded = ground(out, found, context.topicEntity ?: entity)
         return AssistantReply(
-            text = ai.nova.core.web.AnswerFormatter.display(grounded.text, grounded.sources),
+            text = ai.nova.core.web.AnswerFormatter.display(grounded.text, grounded.sources, (context.topicEntity ?: entity)?.kind),
             spokenText = ai.nova.core.web.AnswerFormatter.spoken(grounded.text, grounded.sources),
             sources = grounded.sources,
             offline = cfg.useAI,
@@ -1005,7 +1005,7 @@ class AssistantEngine(
         // Перед показом — та же проверка фактов, что и для ответа на телефоне.
         val grounded = ground(answer, found, context.topicEntity ?: entity)
         return AssistantReply(
-            text = ai.nova.core.web.AnswerFormatter.display(grounded.text, grounded.sources),
+            text = ai.nova.core.web.AnswerFormatter.display(grounded.text, grounded.sources, (context.topicEntity ?: entity)?.kind),
             spokenText = ai.nova.core.web.AnswerFormatter.spoken(grounded.text, grounded.sources),
             sources = grounded.sources,
             usedAI = true,
@@ -1769,6 +1769,14 @@ class AssistantEngine(
         return AssistantReply(answer.trim(), sensitive = true)
     }
 
+    /**
+     * В последних сообщениях была игра. Состояние игры живёт в памяти: после перезапуска приложения
+     * его уже нет, а в истории разговора ходы остались — и модель по ним продолжала игру.
+     */
+    private suspend fun gameInHistory(): Boolean = runCatching {
+        conversations.recent(14).any { ai.nova.core.skills.Game.markerIn(it.content) }
+    }.getOrDefault(false)
+
     /** Фраза — команда (расход, задача, телефон, список)? Тогда она прерывает игру или ожидание навыка. */
     private fun isCommand(text: String): Boolean = runCatching {
         localParser.parse(text, time.now(), time.zone())?.actions?.isNotEmpty() == true || special.parse(text, time.today()) != null
@@ -1868,9 +1876,9 @@ class AssistantEngine(
         }
         // 0.2. Явное «сдаюсь» после игры: игру заканчиваем сами. Иначе фразу подхватывала модель,
         // видела в истории ходы «городов» и продолжала игру, засчитывая «сдаюсь» как название города.
-        if (skills?.playedRecently == true && ai.nova.core.skills.Game.isSurrender(text)) {
-            skills.reset()
-            skills.forgetGame()
+        if ((skills?.playedRecently == true || gameInHistory()) && ai.nova.core.skills.Game.isSurrender(text)) {
+            skills?.reset()
+            skills?.forgetGame()
             return AssistantReply(
                 "Сдаюсь принято — игру заканчиваем. Спасибо, было весело! Сыграем ещё — скажите «давай в города».",
                 endsDialog = true,
@@ -2025,9 +2033,13 @@ class AssistantEngine(
             val reply = execute(local, usedAI = false, offline = cfg.useAI, name = cfg.assistantName)
             // «Как приготовить плов» — не поиск по записям: если в записях пусто, отвечает офлайн-модель.
             // Вопрос о себе («что я люблю…», «где мой паспорт») модели не отдаём — она не знает ваших записей.
-            if (local.actions.isNotEmpty() && local.actions.all { it is AssistantAction.Search } && reply.text.startsWith("Ничего не нашла") &&
-                ai.nova.core.ai.LocalChat.looksLikeChat(text) && !Regex("""(?:^|\s)(?:я|мой|моя|моё|мое|мои|моего|моей|моих)(?:\s|$)""").containsMatchIn(text.lowercase())
-            ) localAnswer(text, cfg)?.let { return it }
+            val onlySearch = local.actions.isNotEmpty() && local.actions.all { it is AssistantAction.Search }
+            val general = onlySearch && ai.nova.core.ai.LocalChat.looksLikeChat(text) && !aboutOwnRecords(text)
+            // На блокировке поиск по записям закрыт, но общий вопрос («кто такой зимородок») — не личные
+            // данные: на него отвечаем как обычно, а не просим разблокировать телефон.
+            if (general && (reply.text.startsWith("Ничего не нашла") || reply.text.startsWith("Разблокируйте"))) {
+                localAnswer(text, cfg)?.let { return it }
+            }
             val note = when (aiError) {
                 is AIException.Unauthorized -> " (AI: ключ не принят — выполнено на устройстве)"
                 else -> ""
@@ -2248,6 +2260,10 @@ class AssistantEngine(
         if (offline != null) return AssistantReply(offline, speakLanguage = t.language, offline = cfg.useAI)
         return AssistantReply("Чтобы переводить любые фразы, подключите облачный AI в настройках. Без интернета я знаю только самые частые: «привет», «спасибо», «как дела»…")
     }
+
+    /** Вопрос о своих записях («что я записала про маму», «где мой паспорт»), а не общий. */
+    private fun aboutOwnRecords(text: String): Boolean =
+        Regex("""(?:^|\s)(?:я|мой|моя|моё|мое|мои|моего|моей|моих)(?:\s|$)""").containsMatchIn(text.lowercase())
 
     /** Короткая причина сбоя AI для подписи под ответом. */
     private fun shortReason(e: AIException): String = when (e) {

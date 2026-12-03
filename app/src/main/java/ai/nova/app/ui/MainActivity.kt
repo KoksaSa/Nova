@@ -122,6 +122,7 @@ class MainActivity : ComponentActivity() {
     private val debugSay = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val text = intent?.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() } ?: return
+            ai.nova.core.util.Logger.d("Assist", "debug SAY: $text")
             container.voice.submitText(text)
         }
     }

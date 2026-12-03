@@ -521,6 +521,18 @@ class SkillsTest {
         assertEquals('л', Game.Cities.lastLetter("Сочи".replace("и", "ль")))
     }
 
+    @Test fun surrenderEndsGameAfterRestartByHistory() = runTest {
+        // Перезапуск приложения: памяти об игре нет, но в истории разговора остались её ходы.
+        val e = env()
+        e.store.conversations.add("main", ai.nova.core.model.MessageRole.ASSISTANT, "Мой город: Ставрополь. Вам на «С».")
+        val end = e.engine.handle("Сдаюсь", ai.nova.core.assistant.InputSource.VOICE)
+        assertTrue(end.text.contains("игру заканчиваем"), end.text)
+        assertTrue(end.endsDialog)
+        // Обычная фраза без игры в истории — не отказ от игры.
+        val plain = env().engine.handle("сдаюсь", ai.nova.core.assistant.InputSource.VOICE)
+        assertFalse(plain.text.contains("игру заканчиваем"), plain.text)
+    }
+
     @Test fun surrenderEndsGameEvenWhenItsStateIsLost() = runTest {
         // История разговора осталась, а состояние игры потеряно (перезапуск приложения, сброс навыка):
         // «Сдаюсь» должно закончить игру, а не превратиться в «город» для модели.
