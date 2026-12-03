@@ -14,11 +14,16 @@ object AnswerFormatter {
         return if (block.isEmpty()) clean else clean + "\n\n" + block
     }
 
-    /** Что слышно: ответ без адресов, но с честным упоминанием, что источники есть на экране. */
+    /**
+     * Что слышно: только ответ. Список источников вслух не читается — вместо него одна короткая фраза,
+     * что источники собраны и лежат ниже. Длинная библиография вслух утомляет и мешает ответу.
+     */
     fun spoken(answer: String, sources: List<WebSource>): String {
         val clean = CitationManager.strip(answer).trim()
-        val sites = CitationManager.distinctSites(sources)
-        if (sites < 2) return clean
-        return "$clean Источники под ответом."
+        if (sources.isEmpty()) return clean
+        return "$clean $SOURCES_SAID"
     }
+
+    /** Одна и та же фраза про источники: её слышно вместо списка ссылок. */
+    const val SOURCES_SAID = "Собрала источники и приложила их ниже."
 }

@@ -9,16 +9,30 @@ package ai.nova.core.web
 object CitationManager {
     const val HEADER = "Источники:"
 
-    /** Блок «Источники» для экрана и истории: название — сайт — адрес. */
+    /**
+     * Блок «Источники» для экрана и истории: название — сайт — адрес.
+     *
+     * Показываем не больше [SHOWN] ссылок: ответ важнее списка. Остальные остаются в [WebSource] и в
+     * разметке не попадают — человеку нужен короткий список, а не библиография.
+     */
     fun block(sources: List<WebSource>): String {
         if (sources.isEmpty()) return ""
         return buildString {
             append(HEADER)
-            sources.forEachIndexed { i, s ->
-                append('\n').append(i + 1).append(". ").append(s.title).append(" — ").append(s.site).append(" — ").append(s.url)
+            sources.take(SHOWN).forEachIndexed { i, s ->
+                append('\n').append(i + 1).append(". ").append(shortTitle(s.title)).append(" — ").append(s.site).append(" — ").append(s.url)
             }
         }
     }
+
+    /** Длинные заголовки статей в списке не нужны: хватает первых слов. */
+    private fun shortTitle(title: String): String {
+        val t = title.trim().removeSuffix("—").trim()
+        return if (t.length <= TITLE_CHARS) t else t.take(TITLE_CHARS).substringBeforeLast(' ', t.take(TITLE_CHARS)).trimEnd() + "…"
+    }
+
+    private const val SHOWN = 3
+    private const val TITLE_CHARS = 48
 
     /** Текст без блока источников — для озвучки, истории модели и поиска по заметкам. */
     fun strip(text: String): String {
