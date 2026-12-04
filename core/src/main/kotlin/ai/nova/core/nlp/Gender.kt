@@ -41,16 +41,26 @@ enum class Gender {
         /** Подходят и мужчине, и женщине: род не угадываем, чтобы не обратиться неправильно. */
         private val AMBIGUOUS = setOf("саша", "женя", "валя", "шура", "саня", "слава")
 
+        /** Приветствие перед именем: «Привет, Астра» — имя всё равно «Астра», а не «Привет». */
+        private val GREETINGS = setOf(
+            "привет", "здравствуй", "здравствуйте", "приветствую", "хай", "hello",
+            "добрый", "доброе", "день", "вечер", "утро", "ночи",
+        )
+
         /** Род имени; [Gender.NEUTRAL], если имя пустое или угадать нельзя. */
         fun of(name: String?): Gender {
             val n = RuTokenizer.normalize(name.orEmpty()).trim().trim('-', '.', ' ')
-                // «Саня, помоги» → «саня»; уменьшительные вроде «Саня» и «Соня» считаем по окончанию.
-                .substringBefore(' ').substringBefore('-')
             if (n.isEmpty()) return NEUTRAL
-            if (n in AMBIGUOUS) return NEUTRAL
-            if (n in MALE_ON_A) return MASCULINE
-            if (n in FEMALE_SOFT) return FEMININE
-            return when (n.last()) {
+            // «Привет Астра» → «астра»; «Саня, помоги» → «саня». Приветствие не должно
+            // диктовать род: иначе мужское «Привет» перекрывает женское имя.
+            val nameWord = n.split(' ').firstOrNull { it.isNotEmpty() && it !in GREETINGS }
+                ?.substringBefore('-')
+                ?: n.substringBefore(' ').substringBefore('-')
+            if (nameWord.isEmpty()) return NEUTRAL
+            if (nameWord in AMBIGUOUS) return NEUTRAL
+            if (nameWord in MALE_ON_A) return MASCULINE
+            if (nameWord in FEMALE_SOFT) return FEMININE
+            return when (nameWord.last()) {
                 'а', 'я' -> FEMININE
                 'б', 'в', 'г', 'д', 'ж', 'з', 'к', 'л', 'м', 'н', 'п', 'р', 'с', 'т', 'ф', 'х', 'ц', 'ч', 'ш', 'щ', 'й', 'ь' -> MASCULINE
                 else -> NEUTRAL
