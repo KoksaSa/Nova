@@ -11,6 +11,7 @@ import ai.nova.core.assistant.ActionSummary
 import ai.nova.core.assistant.AssistantEngine
 import ai.nova.core.assistant.AssistantSettings
 import ai.nova.core.assistant.ReminderScheduler
+import ai.nova.core.assistant.SyncCommands
 import ai.nova.core.assistant.TargetResolver
 import ai.nova.core.data.LocalStore
 import ai.nova.core.health.Habits
@@ -69,6 +70,10 @@ class TestEnv(
     )
     var settings = AssistantSettings(useAI = true)
     var ai: AIProvider? = null
+    /** Чем закончится синхронизация: «отправь всё на компьютер». */
+    var syncResult: SyncCommands.Result = SyncCommands.Result.NoAccount
+    /** Сколько раз просили синхронизацию. */
+    var syncs = 0
 
     /** Новый характер, выбранный голосом («будь деловой»). */
     var onPersona: (ai.nova.core.assistant.Persona) -> Unit = {}
@@ -91,6 +96,7 @@ class TestEnv(
         agent = AgentCore(store.agent, time),
         cooking = store.cooking,
         onExecuted = { actions, _ -> actions.forEach { journal += ActionSummary.describe(it) } },
+        syncDevices = { syncs++; syncResult },
     ).also { engineRef = it }
 }
 

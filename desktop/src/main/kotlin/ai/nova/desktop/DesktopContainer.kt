@@ -182,6 +182,21 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
             store.expenses.between(d, d).filter { it.category != ai.nova.core.nlp.ExpenseCategories.INCOME }.takeIf { it.isNotEmpty() }
                 ?.let { l -> "Потрачено: " + l.groupBy { it.currency }.entries.joinToString(", ") { (c, x) -> ai.nova.core.nlp.Money.format(x.sumOf { it.amountMinor }, c) } + "." }
         },
+        // «Отправь всё на компьютер» на самом компьютере — это отправка на телефон и планшет.
+        syncDevices = {
+            if (auth.userId == null) {
+                ai.nova.core.assistant.SyncCommands.Result.NoAccount
+            } else {
+                try {
+                    ai.nova.core.assistant.SyncCommands.Result.Done(deviceSync.sync())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ai.nova.core.assistant.SyncCommands.Result.Failed(e.message ?: "нет связи")
+                }
+            }
+        },
+        syncTarget = ai.nova.core.assistant.SyncCommands.Target.DEVICES,
     )
 
 

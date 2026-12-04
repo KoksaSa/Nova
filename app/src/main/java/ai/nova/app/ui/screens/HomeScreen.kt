@@ -86,6 +86,7 @@ import ai.nova.app.ui.components.BackupNudgeCard
 import ai.nova.app.ui.components.CrashCard
 import ai.nova.app.ui.components.LinkText
 import ai.nova.app.ui.components.MarkdownText
+import ai.nova.app.ui.components.MemoryBadge
 import ai.nova.app.ui.components.PrimaryButton
 import ai.nova.app.ui.components.SecondaryButton
 import ai.nova.app.ui.components.SetupCard
@@ -319,6 +320,8 @@ private fun HomeHeader(
             !useAI -> Icons.Outlined.PhoneAndroid to "На устройстве"
             else -> Icons.Outlined.AutoAwesome to aiLabel
         }
+        // Нагрузка на память — рядом с режимом работы: видно, почему офлайн-модель отказалась отвечать.
+        MemoryBadge(Modifier.padding(end = 6.dp))
         ModeChip(label, icon, onMode)
         IconButton(onClick = onHistory) {
             Icon(Icons.Outlined.History, contentDescription = "История запросов", tint = MaterialTheme.colorScheme.onSurfaceVariant)

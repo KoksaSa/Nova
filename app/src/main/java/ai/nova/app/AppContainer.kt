@@ -437,6 +437,26 @@ class AppContainer(private val context: Context) {
         expensesBetween = { a, b -> store.expenses.between(a, b) },
         agent = agentCore,
         cooking = store.cooking,
+        // «Отправь всё на компьютер», «синхронизируйся»: обмен с привязанными устройствами
+        // запускается сразу и никогда не уходит модели — иначе фраза получала «мало памяти».
+        syncDevices = {
+            if (auth.userId == null) {
+                ai.nova.core.assistant.SyncCommands.Result.NoAccount
+            } else {
+                try {
+                    deviceSync.sync().let { report ->
+                        ai.nova.core.assistant.SyncCommands.Result.Done(report).also {
+                            // Напоминания и календарь могли измениться на компьютере.
+                            if (report.ok && report.pulled > 0) appScope.launch { rescheduleReminders() }
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ai.nova.core.assistant.SyncCommands.Result.Failed(e.message ?: "нет связи")
+                }
+            }
+        },
     ) }
 
     /** Ядро агента: реестр навыков, инструменты и постоянный контекст задач. */

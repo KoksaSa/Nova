@@ -243,6 +243,19 @@ private fun VoiceSection(c: DesktopContainer, s: DesktopSettings.Values) {
         Panel {
             ToggleRow("Отвечать голосом", "${s.assistantName} произносит ответы на голосовые вопросы", s.voiceReplies) { v -> c.settings.update { it.copy(voiceReplies = v) } }
             ToggleRow("Диалоговый режим", "Если ${s.assistantName} спросила — сразу слушаю ответ, нажимать не нужно", s.dialogMode) { v -> c.settings.update { it.copy(dialogMode = v) } }
+            ToggleRow(
+                "Ждать имя «${s.assistantName}»",
+                "Микрофон слушает в фоне: скажите «${s.assistantName}, …» и говорите дальше, не нажимая кнопок",
+                s.wakeWord,
+            ) { v ->
+                c.settings.update { it.copy(wakeWord = v) }
+                if (v) c.voice.startWakeWord() else c.voice.stopWakeWord()
+            }
+            ToggleRow(
+                "Значок на рабочем столе",
+                "Прозрачный кружок поверх окон: нажали — говорите, двойной щелчок открывает ${s.assistantName}",
+                s.widgetOn,
+            ) { v -> c.settings.update { it.copy(widgetOn = v) } }
             Hint("Микрофон — кнопка в чате или Ctrl+Пробел с любой вкладки. Речь распознаётся прямо на компьютере, без интернета.")
         }
         Panel {

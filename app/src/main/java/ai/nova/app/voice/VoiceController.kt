@@ -426,7 +426,7 @@ class VoiceController(
                                 queue.trySend(speech)
                             }
                         }
-                        _draft.value = written.toString()
+                        _draft.value = gendered(written.toString())
                         // Видно, за сколько Нова начинает отвечать: жалобы на минуты ожидания проверяются числом.
                         if (firstWords) {
                             firstWords = false
@@ -502,8 +502,16 @@ class VoiceController(
      */
     private fun forSpeaking(sentence: String): String {
         val clean = ai.nova.core.web.AnswerFormatter.tidy(sentence)
-        return if (ai.nova.core.web.AnswerFormatter.isServiceLine(clean)) "" else clean
+        return if (ai.nova.core.web.AnswerFormatter.isServiceLine(clean)) "" else gendered(clean)
     }
+
+    /**
+     * Род ассистента в потоке: готовый ответ движок согласует сам, а куски, которые пишутся в чат
+     * и уходят в озвучку на лету, приходили как есть — «мужской голос» Джарвиса говорил «записала».
+     */
+    private fun gendered(text: String): String =
+        if (ai.nova.core.nlp.Gender.ofAssistant(settings.value.assistantName).isMasculine)
+            ai.nova.core.nlp.RuGender.masculine(text) else text
 
     companion object {
         private const val TAG = "Voice"

@@ -184,6 +184,13 @@ class AssistantEngine(
     private val cooking: ai.nova.core.data.CookingStore? = null,
     /** Выполненные действия — для журнала «что Нова сделала» (предсказуемость и контроль). */
     private val onExecuted: (List<AssistantAction>, AssistantReply) -> Unit = { _, _ -> },
+    /**
+     * Обмен с привязанными устройствами: «отправь всё на компьютер», «синхронизируйся».
+     * null — синхронизация не настроена (нет аккаунта или платформа её не умеет).
+     */
+    private val syncDevices: (suspend () -> SyncCommands.Result)? = null,
+    /** Куда уходят данные: с телефона — «на компьютер», на компьютере — «на устройства». */
+    private val syncTarget: SyncCommands.Target = SyncCommands.Target.COMPUTER,
 ) {
     private val review = ai.nova.core.review.Review(
         notes, tasks, reminders,
@@ -1954,6 +1961,13 @@ class AssistantEngine(
         // (в том числе по слову-активатору) и ничего не отправляет AI.
         if (cfg.locked && cfg.lockPolicy?.any == false) {
             return AssistantReply("Разблокируйте телефон — без разблокировки я не отвечаю. Это можно разрешить в настройках Нова.")
+        }
+        // 0. «Отправь всё на компьютер», «синхронизируйся» — это не вопрос модели, а обмен с
+        // привязанными устройствами. Раньше фраза уходила офлайн-модели и получала «мало памяти»,
+        // хотя памяти хватало: нужно было просто отправить данные.
+        SyncCommands.parse(text)?.let { scope ->
+            val result = syncDevices?.invoke() ?: SyncCommands.Result.NoAccount
+            return AssistantReply(SyncCommands.answer(result, scope, syncTarget))
         }
         // 0. Ждём ответ «YouTube, VK Видео или Rutube?» — выбор запоминается, поиск идёт сразу.
         if (executor.awaitingVideo()) {
