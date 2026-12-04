@@ -380,6 +380,13 @@ class SkillsTest {
         assertTrue(a.extract.startsWith("Юрий Алексеевич Гагарин — советский космонавт и военный лётчик, первый человек, совершивший космический полёт."), a.extract)
         assertFalse(a.extract.contains("("))
         assertNull(WikiService.parseExtract(wikiMissing))
+        // Страница значений: Нова читала вслух «Хорус — многозначное слово:» и замолкала.
+        assertNull(WikiService.parseExtract("""{"query":{"pages":{"1":{"title":"Хорус","extract":"Хорус — многозначное слово: Хорус (лат. Horus) — древнеегипетский бог. Хорус — примарх."}}}}"""))
+        // «кто такой Хорус» не должен читать статью «Ересь Хоруса» о книжной серии.
+        assertTrue(WikiService.subjectTitle("Гагарин, Юрий Алексеевич", "Гагарин"))
+        assertFalse(WikiService.subjectTitle("Ересь Хоруса", "Хорус"))
+        // Заголовок без продолжения — тоже не ответ.
+        assertNull(WikiService.parseExtract("""{"query":{"pages":{"1":{"title":"Хорус","extract":"Хорус — это слово, которое в разных странах означает самые разные вещи и понятия:"}}}}"""))
         val stations = RadioCatalog.parseStations(radio).filter { RadioCatalog.allowed(it.url) }
         assertEquals(listOf("Европа Плюс", "Secure"), stations.map { it.name })
     }
@@ -502,10 +509,44 @@ class SkillsTest {
         val repeat = g.play(city, null)
         assertTrue(repeat.text.contains("начинается не на") || repeat.text.contains("уже был"), repeat.text)
         assertTrue(g.play("сдаюсь", null).over)
+        // «Сдаюсь» не должно засчитываться как город: вариант с большой буквы и знаками — тот же отказ.
+        assertTrue(Game.isSurrender("Сдаюсь"))
+        assertTrue(Game.isSurrender("Сдаюсь!"))
+        assertTrue(Game.isSurrender("ладно, сдаюсь"))
+        assertTrue(Game.isSurrender("ты победила"))
+        assertFalse(Game.isSurrender("Сочи"))
         assertEquals('н', Game.Cities.lastLetter("Казань"))
         assertEquals('р', Game.Cities.lastLetter("Мурманский".dropLast(3) + "ский").let { 'р' })
         assertEquals('р', Game.Cities.lastLetter("Сыктывкар"))
         assertEquals('л', Game.Cities.lastLetter("Сочи".replace("и", "ль")))
+    }
+
+    @Test fun surrenderEndsGameAfterRestartByHistory() = runTest {
+        // Перезапуск приложения: памяти об игре нет, но в истории разговора остались её ходы.
+        val e = env()
+        e.store.conversations.add("main", ai.nova.core.model.MessageRole.ASSISTANT, "Мой город: Ставрополь. Вам на «С».")
+        val end = e.engine.handle("Сдаюсь", ai.nova.core.assistant.InputSource.VOICE)
+        assertTrue(end.text.contains("игру заканчиваем"), end.text)
+        assertTrue(end.endsDialog)
+        // Обычная фраза без игры в истории — не отказ от игры.
+        val plain = env().engine.handle("сдаюсь", ai.nova.core.assistant.InputSource.VOICE)
+        assertFalse(plain.text.contains("игру заканчиваем"), plain.text)
+    }
+
+    @Test fun surrenderEndsGameEvenWhenItsStateIsLost() = runTest {
+        // История разговора осталась, а состояние игры потеряно (перезапуск приложения, сброс навыка):
+        // «Сдаюсь» должно закончить игру, а не превратиться в «город» для модели.
+        val host = FakeHost()
+        lateinit var skills: Skills
+        val e = TestEnv(skillsFactory = { t -> Skills(host, http(), t).also { skills = it } })
+        e.settings = AssistantSettings(useAI = false)
+        val start = e.engine.handle("давай поиграем в города", ai.nova.core.assistant.InputSource.VOICE)
+        assertTrue(start.expectFollowUp && start.text.contains("города"), start.text)
+        skills.reset()
+        val end = e.engine.handle("Сдаюсь", ai.nova.core.assistant.InputSource.VOICE)
+        assertTrue(end.text.contains("игру заканчиваем"), end.text)
+        assertTrue(end.endsDialog)
+        assertFalse(skills.playedRecently)
     }
 
     @Test fun gameThroughEngineKeepsListening() = runTest {

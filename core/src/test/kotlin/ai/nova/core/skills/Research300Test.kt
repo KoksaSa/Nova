@@ -421,11 +421,15 @@ class Research300Test {
             }
         }
         assertTrue(problems.isEmpty(), "Не ответила на ${problems.size} вопросов:\n" + problems.take(20).joinToString("\n"))
-        // Факты из интернета доходят до модели на любом вопросе — она отвечает не по памяти.
+        // Модель — главный источник ответа: обычные вопросы решаются без похода в интернет.
         val chat = ai.requests.filterNot { it.system.contains("СТРОГО один JSON") }
         assertTrue(chat.size >= questions.size / 2, "до модели дошло только ${chat.size} вопросов из ${questions.size}")
+        // Модель отвечает первой: у большинства вопросов материалов из интернета нет вовсе.
         val withoutFacts = chat.filterNot { it.system.contains("Факты из интернета") }
-        assertTrue(withoutFacts.isEmpty(), "без фактов из интернета: " + withoutFacts.joinToString { it.messages.lastOrNull()?.content.orEmpty() })
+        assertTrue(
+            withoutFacts.size * 2 >= chat.size,
+            "в интернет ушло слишком много вопросов: ${chat.size - withoutFacts.size} из ${chat.size}",
+        )
         // Вопрос — не запись: ни заметок, ни расходов из вопросов не появилось.
         assertTrue(env.store.notes.all().isEmpty(), "из вопросов появились заметки: ${env.store.notes.all().size}")
         assertTrue(env.store.expenses.all().isEmpty(), "из вопросов появились расходы: ${env.store.expenses.all().size}")

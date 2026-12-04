@@ -31,6 +31,7 @@ import ai.nova.desktop.ui.Accent
 import ai.nova.desktop.ui.ReminderPopups
 import ai.nova.desktop.ui.NovaTheme
 import ai.nova.desktop.ui.MainWindow
+import ai.nova.desktop.ui.DesktopWidget
 import ai.nova.desktop.ui.Section
 import ai.nova.desktop.ui.WhatsNewAutoShow
 import ai.nova.desktop.voice.VoiceController
@@ -113,6 +114,8 @@ fun main(args: Array<String>) {
             }.start()
             delay(3_000)
             c.voice.warmUp()
+            // Ждали имя в прошлый раз — продолжаем ждать и после перезапуска.
+            if (c.settings.value.wakeWord) c.voice.startWakeWord()
             // Обновления: при запуске и дальше раз в 12 часов.
             while (true) {
                 delay(10_000)
@@ -150,6 +153,17 @@ fun main(args: Array<String>) {
             onAction = { visible = true; windowState.isMinimized = false },
             menu = {
                 Item("Открыть ${settings.assistantName}", onClick = { visible = true; windowState.isMinimized = false })
+                CheckboxItem(
+                    "Ждать имя «${settings.assistantName}»", checked = settings.wakeWord,
+                    onCheckedChange = { on ->
+                        c.settings.update { it.copy(wakeWord = on) }
+                        if (on) c.voice.startWakeWord() else c.voice.stopWakeWord()
+                    },
+                )
+                CheckboxItem(
+                    "Значок на рабочем столе", checked = settings.widgetOn,
+                    onCheckedChange = { on -> c.settings.update { it.copy(widgetOn = on) } },
+                )
                 Item("Новая заметка", onClick = { visible = true; windowState.isMinimized = false; section = Section.RECORDS })
                 Item("Планы", onClick = { visible = true; windowState.isMinimized = false; section = Section.PLANS })
                 Separator()
@@ -193,6 +207,10 @@ fun main(args: Array<String>) {
                 // «Что нового» после обновления — один раз, поверх любого раздела.
                 WhatsNewAutoShow(c)
             }
+        }
+        // Плавающий значок на рабочем столе: поговорить, не открывая программу.
+        DesktopWidget(c, dark = settings.darkTheme ?: systemDarkNow, accent = Accent.of(settings.accent)) {
+            visible = true; windowState.isMinimized = false; section = Section.HOME
         }
         ReminderPopups(c, dark = settings.darkTheme ?: systemDarkNow, accent = Accent.of(settings.accent)) {
             visible = true; windowState.isMinimized = false; section = Section.PLANS

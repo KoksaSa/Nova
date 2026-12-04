@@ -80,7 +80,7 @@ class BuiltInFirstTest {
     @Test fun unclearPhraseIsPlannedOnce() = runBlocking {
         val phone = Phone(answer = "Не знаю.", plan = null)
         val cloud = Cloud("Тогда решу я.")
-        env(phone, cloud).engine.handle("петя просил передать привет бабушке")
+        env(phone, cloud).engine.handle("хочу научиться играть на гитаре")
         assertEquals(1, phone.planned, "модель спрашивают один раз, а не дважды")
     }
 }

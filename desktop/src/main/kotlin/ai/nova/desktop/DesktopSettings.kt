@@ -37,6 +37,16 @@ class DesktopSettings(private val file: File) {
         val voiceName: String = "",
         /** После ответа-вопроса продолжать слушать без нажатия. */
         val dialogMode: Boolean = true,
+        /** Ждать команду по имени («Нова», «Джарвис») — микрофон слушает в фоне. */
+        val wakeWord: Boolean = false,
+        /** Плавающий значок на рабочем столе: нажал — поговорил, не открывая окно. */
+        val widgetOn: Boolean = false,
+        /** Где стоит значок; null — правый нижний угол. */
+        val widgetX: Int? = null,
+        val widgetY: Int? = null,
+
+        /** Как пользоваться интернетом: auto — сначала свои знания, research — с проверкой, off — без поиска. */
+        val webMode: String = "auto",
         /** «nova» — встроенный русский голос (как на телефоне), «windows» — синтезатор Windows. */
         val voiceMode: String = "nova",
         /** Встроенный голос: denis, irina, vera… */
@@ -132,6 +142,11 @@ class DesktopSettings(private val file: File) {
             p["speechRate"] = v.speechRate.toString()
             p["voiceName"] = v.voiceName
             p["dialogMode"] = v.dialogMode.toString()
+            p["wakeWord"] = v.wakeWord.toString()
+            p["widgetOn"] = v.widgetOn.toString()
+            v.widgetX?.let { p["widgetX"] = it.toString() }
+            v.widgetY?.let { p["widgetY"] = it.toString() }
+            p["webMode"] = v.webMode
             p["voiceMode"] = v.voiceMode
             p["novaVoice"] = v.novaVoice
             p["novaSpeed"] = v.novaSpeed.toString()
@@ -179,6 +194,11 @@ class DesktopSettings(private val file: File) {
             speechRate = p.getProperty("speechRate")?.toIntOrNull()?.coerceIn(-10, 10) ?: 0,
             voiceName = p.getProperty("voiceName").orEmpty(),
             dialogMode = p.getProperty("dialogMode")?.toBooleanStrictOrNull() ?: d.dialogMode,
+            wakeWord = p.getProperty("wakeWord")?.toBooleanStrictOrNull() ?: d.wakeWord,
+            widgetOn = p.getProperty("widgetOn")?.toBooleanStrictOrNull() ?: d.widgetOn,
+            widgetX = p.getProperty("widgetX")?.toIntOrNull(),
+            widgetY = p.getProperty("widgetY")?.toIntOrNull(),
+            webMode = p.getProperty("webMode") ?: d.webMode,
             voiceMode = p.getProperty("voiceMode")?.takeIf { it == "nova" || it == "windows" } ?: d.voiceMode,
             novaVoice = p.getProperty("novaVoice")?.ifBlank { null } ?: d.novaVoice,
             novaSpeed = p.getProperty("novaSpeed")?.toIntOrNull()?.coerceIn(70, 150) ?: d.novaSpeed,

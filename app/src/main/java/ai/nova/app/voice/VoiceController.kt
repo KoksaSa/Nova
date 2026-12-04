@@ -72,6 +72,13 @@ class VoiceController(
     private val _lastReply = MutableStateFlow<AssistantReply?>(null)
     val lastReply: StateFlow<AssistantReply?> = _lastReply.asStateFlow()
 
+    /**
+     * Что модель уже написала. Чат показывает ответ по мере генерации — человек видит, что работа
+     * идёт, а не пустой экран на полминуты. Список сообщений в базе при этом не трогаем.
+     */
+    private val _draft = MutableStateFlow("")
+    val draft: StateFlow<String> = _draft.asStateFlow()
+
     /** Микрофон нужен экранному распознаванию — фоновый wake word должен освободить его. */
     private val _uiListening = MutableStateFlow(false)
     val uiListening: StateFlow<Boolean> = _uiListening.asStateFlow()
@@ -271,7 +278,7 @@ class VoiceController(
         val reply = engine.saveDictation(parts.joinToString(" "))
         _lastReply.value = reply
         if (source != InputSource.TEXT) runCatching { onVoiceReply(reply) }
-        if (settings.value.ttsEnabled) { _state.value = VoiceState.Speaking(reply.text); tts.speak(SpeechText.forSpeech(reply.text)) }
+        if (settings.value.ttsEnabled) { _state.value = VoiceState.Speaking(reply.text); tts.speak(SpeechText.forSpeech(reply.spokenText ?: reply.text)) }
         _state.value = VoiceState.Idle
         return reply
     }
@@ -356,16 +363,27 @@ class VoiceController(
             return AssistantReply("", endsDialog = true)
         }
         _state.value = VoiceState.Thinking(text)
+        _draft.value = ""
+        val askedAt = System.currentTimeMillis()
+        var firstWords = true
         val willSpeak = speak && settings.value.ttsEnabled
         // Что офлайн-модель уже написала. Куски приходят по мере генерации, поэтому первую фразу
         // Нова произносит через 1–2 секунды, а не после всего ответа.
         val written = StringBuilder()
         // Что уже ушло в озвучку: по нему находим непрозвучавший конец готового ответа.
         val said = StringBuilder()
+        // Модель иногда зацикливается на одной фразе: вслух она звучит один раз, а не двадцать.
+        val repeats = SpeechChunker.Repeats()
         /** Перебили словом «стоп» — разговор заканчивается; просто речью — продолжаем слушать. */
         var endedByStopWord = false
         interrupted.set(false)
         var foreignLanguage: String? = null
+        // «Говорю» — ровно с началом озвучки, а не с первым куском текста. Иначе у готовых и
+        // облачных ответов (текст приходит целиком) состояние «думаю» висело всё время, пока
+        // Нова уже читала ответ вслух.
+        fun markSpeaking() {
+            if (willSpeak && _state.value !is VoiceState.Speaking) _state.value = VoiceState.Speaking(written.toString())
+        }
         val reply = coroutineScope {
             val queue = Channel<String>(Channel.UNLIMITED)
             val raw = StringBuilder()
@@ -386,7 +404,9 @@ class VoiceController(
                 try {
                     for (sentence in queue) {
                         if (interrupted.get() || !settings.value.ttsEnabled) break
-                        runCatching { tts.speak(SpeechText.forSpeech(sentence)) }
+                        val forSpeech = SpeechText.forSpeech(sentence)
+                        markSpeaking()
+                        runCatching { tts.speak(forSpeech) }
                     }
                 } finally {
                     watcher?.cancel()
@@ -398,10 +418,20 @@ class VoiceController(
                         written.append(piece)
                         raw.append(piece)
                         SpeechChunker.flush(raw) { sentence ->
-                            said.append(' ').append(sentence)
-                            queue.trySend(sentence)
+                            // Пока модель пишет, вслух идёт её черновик — значит и служебная строка
+                            // «ПОИСК: …», и «Золотце, солнышко моё,» попали бы в озвучку.
+                            val speech = forSpeaking(sentence)
+                            if (speech.isNotBlank() && repeats.allow(speech)) {
+                                said.append(' ').append(speech)
+                                queue.trySend(speech)
+                            }
                         }
-                        _state.value = VoiceState.Speaking(written.toString())
+                        _draft.value = gendered(written.toString())
+                        // Видно, за сколько Нова начинает отвечать: жалобы на минуты ожидания проверяются числом.
+                        if (firstWords) {
+                            firstWords = false
+                            ai.nova.core.util.Logger.d("Voice", "первые слова через ${System.currentTimeMillis() - askedAt} мс")
+                        }
                     }
                 } ?: run {
                     runCatching { onStop() }
@@ -417,11 +447,16 @@ class VoiceController(
                 ai.nova.core.util.Logger.w(TAG, "Ошибка обработки запроса", e)
                 AssistantReply("Не получилось выполнить: ${e.message ?: "неизвестная ошибка"}. Попробуйте ещё раз.", offline = true)
             }
+            // Что именно ответила Нова — в журнал: на телефоне чат не всегда видно, а проверять надо.
+            ai.nova.core.util.Logger.d(TAG, "ответ (${result.text.length} символов): ${result.text}")
             if (willSpeak) {
                 // Хвост, который остался в буфере, и всё, что пришло не от модели (облако, команды), говорим целиком.
                 SpeechChunker.flush(raw, last = true) { sentence ->
-                    said.append(' ').append(sentence)
-                    queue.trySend(sentence)
+                    val speech = forSpeaking(sentence)
+                    if (speech.isNotBlank() && repeats.allow(speech)) {
+                        said.append(' ').append(speech)
+                        queue.trySend(speech)
+                    }
                 }
                 val streamed = written.toString().trim()
                 if (result.speakLanguage != null && streamed.isEmpty()) {
@@ -429,12 +464,14 @@ class VoiceController(
                 } else {
                     // Готовый ответ мог измениться после чистки (служебная преамбула, приветствие, обрыв
                     // по таймауту): договариваем всё, что ещё не прозвучало, а не только точный хвост.
-                    val rest = SpeechChunker.remainder(result.text, said.toString())
+                    // Вслух читаем ровно то, что предназначено для озвучки: без списка источников.
+                    val spoken = result.spokenText ?: result.text
+                    val rest = SpeechChunker.remainder(spoken, said.toString())
                     if (rest.isNotBlank()) {
                         ai.nova.core.util.Logger.d(TAG, "договариваю хвост ответа: ${rest.length} символов")
                         queue.trySend(rest)
                     }
-                    ai.nova.core.util.Logger.d(TAG, "озвучено ${said.length + rest.length} из ${result.text.length} символов ответа")
+                    ai.nova.core.util.Logger.d(TAG, "озвучено ${said.length + rest.length} из ${spoken.length} символов ответа")
                 }
             }
             queue.close()
@@ -448,6 +485,8 @@ class VoiceController(
         }
         _state.value = VoiceState.Idle
         _lastReply.value = reply
+        // Ответ уже в истории сообщений — черновик больше не нужен.
+        _draft.value = ""
         if (source != InputSource.TEXT) runCatching { onVoiceReply(reply) }
         if (endedByStopWord) {
             engine.endDialog()
@@ -457,11 +496,28 @@ class VoiceController(
         return reply
     }
 
+    /**
+     * Что из черновика можно читать вслух. Служебную строку «ПОИСК: …» модель пишет для программы,
+     * а не для человека; обращение и вступление в начале ответа — тоже шум.
+     */
+    private fun forSpeaking(sentence: String): String {
+        val clean = ai.nova.core.web.AnswerFormatter.tidy(sentence)
+        return if (ai.nova.core.web.AnswerFormatter.isServiceLine(clean)) "" else gendered(clean)
+    }
+
+    /**
+     * Род ассистента в потоке: готовый ответ движок согласует сам, а куски, которые пишутся в чат
+     * и уходят в озвучку на лету, приходили как есть — «мужской голос» Джарвиса говорил «записала».
+     */
+    private fun gendered(text: String): String =
+        if (ai.nova.core.nlp.Gender.ofAssistant(settings.value.assistantName).isMasculine)
+            ai.nova.core.nlp.RuGender.masculine(text) else text
+
     companion object {
         private const val TAG = "Voice"
         private const val MAX_FOLLOW_UPS = 30
         /** Сколько секунд ждём ответа, прежде чем честно сказать, что не успели. */
-        private const val PROCESS_TIMEOUT_MS = 50_000L
+        private const val PROCESS_TIMEOUT_MS = 100_000L
         /** В диктовке человек думает дольше: пауза до конца куска — 5 секунд. */
         private const val DICTATION_PAUSE_MS = 5000L
         /** Сколько пауз подряд завершают разговор. */

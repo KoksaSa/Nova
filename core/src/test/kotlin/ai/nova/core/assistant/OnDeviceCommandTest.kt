@@ -7,6 +7,7 @@ import ai.nova.core.ai.LocalChat
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -39,8 +40,11 @@ class OnDeviceCommandTest {
         override suspend fun reply(system: String, history: List<ChatMessage>, maxTokens: Int, onChunk: ((String) -> Unit)?): String? = null
     }
 
-    /** Правила такую фразу не разбирают, и это не разговор — её отдают модели. */
-    private val UNCLEAR = "петя просил передать привет бабушке"
+    /** Правила такую фразу не разбирают, но по ней слышно дело — её отдают модели. */
+    private val UNCLEAR = "хочу научиться играть на гитаре"
+
+    /** Правила такую фразу не разбирают, и дела в ней нет — это разговор, а не команда. */
+    private val TALK = "петя просил передать привет бабушке"
 
     private fun env(chat: LocalChat) = TestEnv(localChat = chat).apply { settings = AssistantSettings(useAI = false) }
 
@@ -55,6 +59,7 @@ class OnDeviceCommandTest {
         assertTrue(reply.text.contains("Напомню", ignoreCase = true), "ответ: ${reply.text}")
     }
 
+    /** Модель отказалась понимать фразу как команду — ничего не выдумываем и не превращаем её в заметку. */
     @Test
     fun modelSayingNoKeepsTheRulesBehaviour() = runBlocking {
         val planner = Planner("нет")
@@ -62,7 +67,8 @@ class OnDeviceCommandTest {
         val reply = e.engine.handle(UNCLEAR)
         assertEquals(1, planner.planned)
         assertTrue(e.store.reminders.active().isEmpty())
-        assertTrue(reply.text.contains("Сохранить это как заметку?"), "ответ: ${reply.text}")
+        assertTrue(e.store.notes.all().isEmpty(), "вопрос и реплика не превращаются в заметку")
+        assertFalse(reply.text.contains("Сохранить это как заметку"), "ответ: ${reply.text}")
     }
 
     @Test
@@ -81,6 +87,16 @@ class OnDeviceCommandTest {
         val e = env(planner)
         e.engine.handle("почему небо голубое?")
         assertEquals(0, planner.planned, "разговор разбирает не планировщик команд")
+        assertEquals(1, planner.chatted)
+    }
+
+    /** Реплика без дела — сразу разговор с моделью: планировщик команд её даже не видит. */
+    @Test
+    fun talkWithoutAnActionGoesStraightToChat() = runBlocking {
+        val planner = Planner("задача позвонить маме")
+        val e = env(planner)
+        e.engine.handle(TALK)
+        assertEquals(0, planner.planned)
         assertEquals(1, planner.chatted)
     }
 

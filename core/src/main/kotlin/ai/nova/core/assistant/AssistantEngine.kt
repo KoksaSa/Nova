@@ -53,6 +53,8 @@ data class AssistantSettings(
     val newsCountry: String = "RU",
     /** Рубрики новостей: sport, tech, science, economy, culture, health, main. */
     val newsTopics: List<ai.nova.core.skills.NewsTopic> = listOf(ai.nova.core.skills.NewsTopic.MAIN),
+    /** Как пользоваться интернетом: сначала свои знания, поиск — только по нужде. */
+    val webMode: ai.nova.core.web.WebMode = ai.nova.core.web.WebMode.AUTO,
 ) {
     /** Что и как показывать в новостях — из настроек. */
     fun newsQuery() = ai.nova.core.skills.NewsQuery(
@@ -114,6 +116,16 @@ data class AssistantReply(
      * деловые точки наложатся на чужой стиль.
      */
     val personaStyled: Boolean = false,
+    /**
+     * Источники, по которым подготовлен ответ. В [text] они уже перечислены ссылками для экрана,
+     * а здесь лежат отдельно — чтобы UI мог показать их списком и открыть.
+     */
+    val sources: List<ai.nova.core.web.WebSource> = emptyList(),
+    /**
+     * Что произносить вслух, если это отличается от [text]: адреса источников читать нельзя.
+     * null — озвучивается [text].
+     */
+    val spokenText: String? = null,
 )
 
 /** Последний сбой AI — для экрана настроек: что именно не так с подключением. */
@@ -152,6 +164,12 @@ class AssistantEngine(
      * короткие ответы DuckDuckGo, новости). Без ключей и настроек — работает сразу после установки.
      */
     private val research: ai.nova.core.skills.ResearchService? = null,
+    /**
+     * Интернет-исследование: несколько запросов, независимые страницы, ссылки под ответом.
+     * Модель сама решает, когда искать (строкой «ПОИСК: …»), а проверка доступности и защита от
+     * внутренних адресов — здесь, в приложении, а не в промпте.
+     */
+    private val web: ai.nova.core.web.ResearchManager? = null,
     /** Вода, лекарства, привычки, дыхание. */
     private val habits: ai.nova.core.health.Habits? = null,
     /** Строка про траты за день для «итогов дня» (null — не показывать). */
@@ -166,6 +184,13 @@ class AssistantEngine(
     private val cooking: ai.nova.core.data.CookingStore? = null,
     /** Выполненные действия — для журнала «что Нова сделала» (предсказуемость и контроль). */
     private val onExecuted: (List<AssistantAction>, AssistantReply) -> Unit = { _, _ -> },
+    /**
+     * Обмен с привязанными устройствами: «отправь всё на компьютер», «синхронизируйся».
+     * null — синхронизация не настроена (нет аккаунта или платформа её не умеет).
+     */
+    private val syncDevices: (suspend () -> SyncCommands.Result)? = null,
+    /** Куда уходят данные: с телефона — «на компьютер», на компьютере — «на устройства». */
+    private val syncTarget: SyncCommands.Target = SyncCommands.Target.COMPUTER,
 ) {
     private val review = ai.nova.core.review.Review(
         notes, tasks, reminders,
@@ -182,8 +207,6 @@ class AssistantEngine(
     val context = ConversationContext(time)
     private val mutex = Mutex()
 
-    /** Ссылка на источник последнего ответа — остаётся в истории, чтобы можно было открыть. */
-    @Volatile private var lastResearchLink: String? = null
 
     /** Сколько не пробовать облачный AI после сбоя: иначе каждый вопрос снова ждёт таймаут сети. */
     private val AI_COOLDOWN_MS = java.time.Duration.ofMinutes(2).toMillis()
@@ -342,6 +365,8 @@ class AssistantEngine(
     /** Предложение помощи заботливой Новы — одно на ответ, с паузой и без повторов. */
     private suspend fun withSuggestion(reply: AssistantReply): AssistantReply {
         if (reply.sensitive || reply.awaitingAnswer || reply.awaitingConfirmation || reply.endsDialog) return reply
+        // Под ответом со списком источников предложение помощи не по теме: оно встанет после ссылок.
+        if (reply.sources.isNotEmpty()) return reply
         val now = time.now()
         if (java.time.Duration.between(dialog.lastSuggestionAt, now) < SUGGESTION_COOLDOWN) return reply
         val data = runCatching { suggestionData() }.getOrNull() ?: return reply
@@ -483,13 +508,19 @@ class AssistantEngine(
         val day = time.today()
         val zone = time.zone()
         val fromDevice = runCatching {
-            conversations.recent(limit * 10)
+            // recent() отдаёт свежие сверху: разворачиваем, иначе модель получает старые реплики
+            // и в обратном порядке — «а почему он предал?» относится уже не к тому, о ком говорили.
+            conversations.recent(limit * 10).reversed()
                 .filter { it.content.isNotBlank() && it.createdAt.atZone(zone).toLocalDate() == day }
                 .takeLast(limit)
                 .map {
                     ChatMessage(
                         if (it.role == MessageRole.USER) ChatMessage.Role.USER else ChatMessage.Role.ASSISTANT,
-                        MessageLinks.strip(it.content),
+                        // Ссылки и блок «Источники» модели не нужны: они занимают контекст и путают ответ.
+                        // Разметку разделов тоже убираем: модель копирует её и оставляет пустые заголовки.
+                        ai.nova.core.web.AnswerFormatter.withoutHeadings(
+                            ai.nova.core.web.CitationManager.strip(MessageLinks.strip(it.content)),
+                        ),
                     )
                 }
                 .filter { it.content.isNotBlank() }
@@ -529,7 +560,13 @@ class AssistantEngine(
             .copy(provider = "Офлайн-модель")
     }
 
-    /** Свободный вопрос без облачного AI — офлайн-модель. */
+    /**
+     * Свободный вопрос без облачного AI — офлайн-модель.
+     *
+     * Сначала короткий ответ по своим знаниям. Если модель сама попросила поиск («ПОИСК: …»), или
+     * ответила «не знаю», или вопрос явно о мире — идём в интернет, читаем несколько независимых
+     * страниц и переспрашиваем модель уже с материалами. Ссылки остаются под ответом.
+     */
     private suspend fun localAnswer(text: String, cfg: AssistantSettings): AssistantReply? {
         val lc = localChat?.takeIf { it.available } ?: return null
         // Экран выключен и приложение не на виду — Android душит процесс, ответ модели идёт дольше минуты.
@@ -539,56 +576,478 @@ class AssistantEngine(
             offline = cfg.useAI,
         )
         val history = (if (cfg.locked) emptyList() else localHistory()) + ChatMessage(ChatMessage.Role.USER, text)
-        val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt) +
-            researchFacts(text)?.let { "\n\n$it" }.orEmpty()
-        val out = try {
-            lc.reply(
-                system,
-                history,
-                onChunk = dialog.chunkSink,
+        // Модель — мозг: сначала отвечает сама. Материалы из интернета нужны только в режиме проверки.
+        val entity = rememberEntity(text)
+        // Что именно спросили — до генерации: «какая версия» и «что такое» требуют разных ответов.
+        val intent = ai.nova.core.nlp.IntentResolver.of(text, (context.topicEntity ?: entity)?.name)
+        val base = ai.nova.core.ai.LocalChat.systemPrompt(
+            cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt, intent,
+        )
+        // Ответ, который могут переписать после проверки, вслух не читаем: иначе человек слышит его дважды.
+        val turn = conversationAnswer(text, cfg, entity, worldOnly = true, intent = intent) { question, found, stream ->
+            askModel(
+                lc, base, history, question, found?.sources.orEmpty(),
+                stream = stream, entity = context.topicEntity ?: entity, intent = intent,
             )
+        }
+        turn.clarify?.let { return it }
+        val found = turn.found
+        val out = turn.text
+        if (out == null) {
+            // Модель есть, но не запустилась (мало памяти, битый файл): говорим причину, а не «не поняла».
+            lc.problem?.let { why ->
+                return AssistantReply(
+                    "Модель не запустилась: $why. Закройте лишние приложения или выберите модель поменьше в настройках.",
+                    offline = cfg.useAI,
+                )
+            }
+            return null
+        }
+        // «Не поняла вопрос» — это не ответ: пробуем другие пути, а не показываем отказ человеку.
+        if (looksLikeRefusal(out) && !out.contains("\n")) {
+            Logger.i(TAG, "Офлайн-модель отказалась отвечать — пробую иначе")
+            return null
+        }
+        // Черновик модели не показываем сразу: сначала проверяем, что он держится на источниках.
+        val grounded = ground(out, found, context.topicEntity ?: entity, intent.shape)
+        runCatching {
+            java.io.File("/tmp/nova-debug.log").appendText(
+                "localAnswer out=[$out]\ngrounded=[${grounded.text}]\nsrc=[${grounded.sources.map { it.title }}]\n" +
+                    "found=[${found?.sources?.map { it.title }}]\nshape=[${intent.shape}]\n---\n",
+            )
+        }
+        return AssistantReply(
+            text = ai.nova.core.web.AnswerFormatter.display(
+                grounded.text, grounded.sources, (context.topicEntity ?: entity)?.kind, intent.shape,
+            ),
+            spokenText = ai.nova.core.web.AnswerFormatter.spoken(grounded.text, grounded.sources),
+            sources = grounded.sources,
+            offline = cfg.useAI,
+            provider = "Офлайн-модель",
+            link = grounded.sources.firstOrNull()?.url,
+            personaStyled = true,
+        )
+    }
+
+    /** Итог разговора: черновик ответа, найденные материалы и, если тема неоднозначна, уточняющий вопрос. */
+    private class TurnAnswer(
+        val text: String?,
+        val found: ai.nova.core.web.ResearchManager.Research?,
+        val clarify: AssistantReply? = null,
+    )
+
+    /**
+     * Единственный сценарий ответа на вопрос — и для встроенной модели, и для облака.
+     *
+     * Порядок: модель отвечает сама → если сама попросила поиск, не знает или сомневается, ищем →
+     * с материалами отвечаем снова. Раньше эта последовательность была скопирована в двух местах,
+     * и в каждой копии один и тот же поиск мог запускаться до трёх раз: запросы в сеть и разбор
+     * страниц на телефоне дорогие, поэтому результаты запоминаются на время одного ответа.
+     *
+     * [worldOnly] — для встроенной модели факты проверяем только по вопросам о мире: на телефоне
+     * каждая лишняя проверка заметна по времени ответа.
+     */
+    private suspend fun conversationAnswer(
+        text: String,
+        cfg: AssistantSettings,
+        entity: ai.nova.core.web.Entity,
+        worldOnly: Boolean,
+        intent: ai.nova.core.nlp.QueryIntent? = null,
+        ask: suspend (question: String, found: ai.nova.core.web.ResearchManager.Research?, stream: Boolean) -> String?,
+    ): TurnAnswer {
+        // «А какие у него особенности» ищется по названию предмета, а не по местоимению.
+        val subject = if (entity.fromContext && entity.name.isNotBlank()) entity.name else text
+        val research = wantsResearch(text, cfg, intent)
+        // Черновик модели и есть ответ: переписывать его после проверки больше нечем, поэтому
+        // говорим сразу, по мере генерации, — иначе человек ждёт молчания в полминуты.
+        val mayStream = !research
+
+        val cache = HashMap<String, Lookup>()
+        suspend fun look(query: String): Lookup {
+            cache[query]?.let { return it }
+            // Вопрос о конкретном факте («какая последняя версия») не должен превращаться в рассказ
+            // о соседней статье с похожим названием: у рассказа о предмете фильтр не нужен.
+            val strict = intent?.let { it.shape.asksForFact && it.shape != ai.nova.core.nlp.AnswerShape.METHOD } == true
+            val result = lookUp(
+                query, force = true, mode = cfg.webMode, entity = entity, strict = strict, shape = intent?.shape,
+            )
+            cache[query] = result
+            return result
+        }
+        suspend fun askIt(question: String, found: ai.nova.core.web.ResearchManager.Research?): String? =
+            ask(question, found, mayStream && found?.sources.isNullOrEmpty())
+
+        var lookup = if (research) look(subject) else Lookup(null, entity)
+        clarify(lookup)?.let { return TurnAnswer(null, null, it) }
+        var found = lookup.research
+        // Вопрос общий, а найденные страницы говорят о разном: спрашиваем, о чём речь, вместо
+        // смеси в ответе. Иначе на «какие легионы лояльны императору» приходит Рим вместо вселенной.
+        if (entity.kind == ai.nova.core.web.EntityKind.UNKNOWN) {
+            ai.nova.core.web.EntityResolver.splitTopics(found?.sources.orEmpty())?.let { topics ->
+                return TurnAnswer(null, null, clarifyTopics(topics))
+            }
+        }
+        var out = askIt(text, found)
+        // Модель сама решила, что нужны другие материалы: ищем именно то, что она попросила.
+        // Второй заход нужен и тогда, когда страницы уже есть: на «какие легионы лояльны императору»
+        // поиск приносит Древний Рим, а модель по своей теме просит «Warhammer 40 000 лояльные легионы» —
+        // без этого уточнения римская статья так и остаётся ответом.
+        val asked = searchRequest(out)
+        val better = asked?.let { searchQuery(it, subject) }
+        if (better != null && (found == null || anotherTopic(better, subject))) {
+            Logger.i(TAG, "модель попросила поиск: «$better»")
+            lookup = look(better)
+            clarify(lookup)?.let { return TurnAnswer(null, null, it) }
+            found = lookup.research
+            out = if (found == null) stripSearchRequest(out) else askIt(text, found) ?: stripSearchRequest(out)
+        } else if (asked != null) {
+            out = stripSearchRequest(out)
+        }
+        // «Не знаю» — не ответ: сначала пробуем интернет, и только потом сдаёмся.
+        if (out == null || looksLikeRefusal(out) || looksUnsure(out)) {
+            val searched = if (found?.sources.isNullOrEmpty()) look(subject) else lookup
+            clarify(searched)?.let { return TurnAnswer(null, null, it) }
+            if (!searched.research?.sources.isNullOrEmpty()) {
+                found = searched.research
+                out = askIt(text, found) ?: out
+            }
+        }
+        // Просили перечень, а модель рассказала о теме вообще: без пунктов просьба не выполнена.
+        // Тогда перечень берём из страниц, а не из памяти модели, — иначе вместо списка легионов
+        // приходит рассказ о римской армии.
+        if (intent?.shape == ai.nova.core.nlp.AnswerShape.LIST && out != null &&
+            found?.sources.isNullOrEmpty() && !hasListItems(out)
+        ) {
+            Logger.i(TAG, "просили перечень, а пунктов нет — ищу материалы")
+            val searched = look(subject)
+            clarify(searched)?.let { return TurnAnswer(null, null, it) }
+            if (!searched.research?.sources.isNullOrEmpty()) {
+                found = searched.research
+                out = askIt(text, found) ?: out
+            }
+        }
+        // Служебная строка «ПОИСК: …» в ответ попасть не должна ни при каком раскладе.
+        return TurnAnswer(stripSearchRequest(out), found)
+    }
+
+    /** Один запрос к встроенной модели с материалами (если они есть) — без дублирования кода. */
+    private suspend fun askModel(
+        lc: ai.nova.core.ai.LocalChat,
+        base: String,
+        history: List<ChatMessage>,
+        question: String,
+        sources: List<ai.nova.core.web.WebSource>,
+        stream: Boolean = true,
+        entity: ai.nova.core.web.Entity? = null,
+        intent: ai.nova.core.nlp.QueryIntent? = null,
+    ): String? {
+        // С материалами характер мешает: модель цепляется за «Золотце» и пересказывает его вместо фактов.
+        // Предмет фиксируем в промпте: без этого про птицу модель дописывала сюжет одноимённого сериала.
+        val system = if (sources.isEmpty()) base else ai.nova.core.web.ResearchAnalyzer.system(question, sources, entity, intent)
+        // Ответ по материалам даём в отдельном контексте: только вопрос и источники. Иначе маленькая
+        // модель цепляется за собственный прошлый ответ из истории и повторяет его слово в слово.
+        val messages = if (sources.isEmpty()) history else listOfNotNull(history.lastOrNull())
+        return try {
+            lc.reply(system, messages, maxTokens = ANSWER_TOKENS, onChunk = if (stream) dialog.chunkSink else null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Logger.w(TAG, "Офлайн-модель не ответила", e)
             null
-        }?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return AssistantReply(out, offline = cfg.useAI, provider = "Офлайн-модель", link = lastResearchLink, personaStyled = true)
+        }?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     /**
-     * Это реплика разговора, а не команда: вопрос, просьба к собеседнику, ответ в диалоге.
-     * Нужно, чтобы «не поняла команду» от модели не съедало обычный разговор.
-     */
-    private fun isChatTurn(text: String, cfg: AssistantSettings): Boolean {
-        if (ai.nova.core.ai.LocalChat.looksLikeChat(text)) return true
-        if (context.dialogMode || dialog.lastWasChat) return true
-        // Короткая реплика без команды: «всё хорошо», «спасибо», «скучно».
-        return ai.nova.core.ai.LocalChat.isSmallTalk(text) && localParser.parse(text, time.now(), time.zone()) == null
-    }
-
-    /**
-     * Факты из интернета к вопросу — их получает модель перед ответом.
+     * Материалы из интернета к вопросу.
      *
-     * Нова должна отвечать на любой вопрос, а не только на тот, что есть в её записях. Поэтому
-     * на вопрос сначала ищем короткие факты в открытых источниках и подкладываем их в системный
-     * промпт: модель отвечает по делу, а не по памяти. Команды и вопросы о своих записях не трогаем —
-     * там интернет только мешает.
+     * Сначала — многоисточниковое исследование (несколько запросов и независимых страниц). Если оно
+     * ничего не дало, остаются короткие факты Википедии и DuckDuckGo: так ответ есть даже на медленной сети.
      */
-    private suspend fun researchFacts(text: String): String? {
-        val service = research ?: return null
-        if (!looksLikeWorldQuestion(text)) return null
-        val dossier = try {
-            withTimeoutOrNull(RESEARCH_TIMEOUT_MS) { service.gather(text) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Logger.w(TAG, "Поиск фактов не сработал: ${e::class.simpleName}")
-            null
-        } ?: return null
-        if (dossier.isEmpty) return null
-        lastResearchLink = dossier.link
-        return "Факты из интернета по вопросу (опирайся на них, ссылки вслух не читай):\n${dossier.prompt()}"
+    /** Итог поиска: материалы и предмет, о котором они. Неоднозначность решает человек. */
+    private class Lookup(
+        val research: ai.nova.core.web.ResearchManager.Research?,
+        val entity: ai.nova.core.web.Entity,
+        val ambiguous: List<ai.nova.core.web.EntityKind> = emptyList(),
+    )
+
+    private suspend fun lookUp(
+        question: String,
+        force: Boolean = false,
+        mode: ai.nova.core.web.WebMode = ai.nova.core.web.WebMode.AUTO,
+        entity: ai.nova.core.web.Entity = ai.nova.core.web.Entity(""),
+        strict: Boolean = false,
+        shape: ai.nova.core.nlp.AnswerShape? = null,
+    ): Lookup {
+        // Режим «без интернета»: никаких запросов вообще, даже если модель просит.
+        if (mode == ai.nova.core.web.WebMode.OFF) return Lookup(null, entity)
+        if (!force && !looksLikeWorldQuestion(question)) return Lookup(null, entity)
+        if (web == null && research == null) return Lookup(null, entity)
+        val deep = web?.let { manager ->
+            try {
+                withTimeoutOrNull(WEB_TIMEOUT_MS) { manager.research(question) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logger.w(TAG, "Интернет-исследование не сработало: ${e::class.simpleName}")
+                null
+            }
+        }
+        // Энциклопедия — первая: под неё подстраивается и выбор страниц, и ответ модели.
+        // Без этого на «кто такой зимородок» в материалы попадал сериал с тем же названием.
+        val dossier = research?.let { service ->
+            try {
+                withTimeoutOrNull(RESEARCH_TIMEOUT_MS) { service.gather(question) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logger.w(TAG, "Поиск фактов не сработал: ${e::class.simpleName}")
+                null
+            }
+        }
+        // Перечни и способы собираем из страниц поиска: статья энциклопедии на вопрос «на что ловить
+        // щуку» отвечает «рыбалка — это отдых», и модель пересказывает определение вместо приманок.
+        val encyclopediaFacts = if (shape?.wantsEncyclopedia == false) emptyList() else dossier?.facts.orEmpty()
+        val fromEncyclopedia = encyclopediaFacts.mapNotNull { fact ->
+            val url = fact.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            ai.nova.core.web.WebSource(
+                title = fact.source,
+                site = ai.nova.core.web.UrlGuard.site(url),
+                url = url,
+                accessed = time.today().toString(),
+                snippet = fact.text.take(ENCYCLOPEDIA_CHARS),
+            )
+        }.filterNot { strict && ai.nova.core.web.SourceVerifier.differentSubject(question, it.title) }
+        // Энциклопедия — первая: по ней же отбираем остальные страницы, чтобы в материалы не попадал
+        // одноимённый сериал. Без этого на «кто такой зимородок» модель пересказывала сюжет сериала.
+        val anchor = (fromEncyclopedia.firstOrNull { it.site.contains("wikipedia", ignoreCase = true) && it.snippet.length >= 150 }
+            ?: deep?.sources.orEmpty().firstOrNull {
+                ai.nova.core.web.SourceVerifier.authoritative(it.url) && it.snippet.length >= 150
+            })?.snippet
+        val subject = ai.nova.core.nlp.RuTokenizer.tokenize(question)
+            .map { it.norm }.filter { it.length >= 5 }.toSet()
+        fun onTopic(snippet: String): Boolean = anchor == null ||
+            ai.nova.core.web.SourceVerifier.sameTopic(anchor, snippet, subject, min = 3)
+        // К энциклопедии добавляем не больше двух страниц: остальные почти всегда про одноимённый сериал.
+        val extra = (fromEncyclopedia.filter { onTopic(it.snippet) } + deep?.sources.orEmpty().filter { onTopic(it.snippet) })
+            .filterNot { ai.nova.core.web.SourceVerifier.offTopic(question, it.title + " " + it.snippet) }
+            .filterNot { strict && ai.nova.core.web.SourceVerifier.differentSubject(question, it.title) }
+            .distinctBy { it.url.substringBefore('#').trimEnd('/') }
+            // Страницы про другой аспект того же предмета не главные: на «на что ловить щуку» нужна
+            // статья про приманки, а не «где и когда ловить щуку».
+            .sortedByDescending { ai.nova.core.web.SourceVerifier.aspectMatch(question, it.title) }
+            .let { list -> if (anchor == null) list.take(LOOKUP_SOURCES) else list.take(EXTRA_SOURCES + 1) }
+        val merged = extra.ifEmpty { fromEncyclopedia.take(1) }
+        if (merged.isEmpty()) return Lookup(null, entity)
+        // Какая это сущность — видно по самим страницам: птица или одноимённый сериал.
+        var known = entity
+        when (val decision = ai.nova.core.web.EntityResolver.decide(entity, merged, question)) {
+            is ai.nova.core.web.EntityResolver.Resolution.Ambiguous -> {
+                return Lookup(researchOf(question, deep, merged), known, decision.options)
+            }
+            is ai.nova.core.web.EntityResolver.Resolution.Known -> known = decision.entity
+        }
+        // Чужую тему в материалы не пускаем: спросили про птицу — страницы сериала не источник.
+        val onSubject = merged.filter { ai.nova.core.web.EntityResolver.matches(known, it) }
+        val sources = onSubject.ifEmpty { merged }
+        if (known.kind != ai.nova.core.web.EntityKind.UNKNOWN) context.topicEntity = known
+        return Lookup(researchOf(question, deep, sources), known)
+    }
+
+    private fun researchOf(
+        question: String,
+        deep: ai.nova.core.web.ResearchManager.Research?,
+        sources: List<ai.nova.core.web.WebSource>,
+    ) = ai.nova.core.web.ResearchManager.Research(
+        question = question,
+        queries = deep?.queries ?: listOf(question),
+        sources = sources,
+        notes = deep?.notes.orEmpty(),
+        online = deep?.online ?: true,
+    )
+
+    /** Предмет текущей реплики: явная категория в вопросе, иначе продолжение прошлой темы. */
+    private fun rememberEntity(text: String): ai.nova.core.web.Entity {
+        val resolution = ai.nova.core.web.EntityResolver.resolve(text, context.topicEntity)
+        val entity = (resolution as ai.nova.core.web.EntityResolver.Resolution.Known).entity
+        // Сменили тему — прежнюю не тянем: «а теперь про сериал» начинает разговор заново.
+        // Название темы запоминаем и без категории: человек может уточнить её следующей репликой.
+        val worthRemembering = entity.kind != ai.nova.core.web.EntityKind.UNKNOWN || looksLikeWorldQuestion(text)
+        if (worthRemembering && entity.name.isNotBlank()) context.topicEntity = entity
+        return entity
+    }
+
+    /** Уточнение, когда выдача распалась на две разные темы: варианты берутся из самих страниц. */
+    private fun clarifyTopics(topics: List<String>): AssistantReply = AssistantReply(
+        "Уточните, пожалуйста: «${topics[0]}» или «${topics[1]}»? Отвечу про то, что выберете.",
+        expectFollowUp = true,
+        personaStyled = true,
+    )
+
+    /** Название значит разное, и по вопросу не понять что: спрашиваем коротко, а не угадываем. */
+    private fun clarify(lookup: Lookup): AssistantReply? {
+        if (lookup.ambiguous.isEmpty()) return null
+        val sources = lookup.research?.sources.orEmpty()
+        val name = ai.nova.core.web.EntityResolver.displayName(lookup.entity.name, sources)
+        // «Уточните: почитать про космос — это понятие или книга?» — не уточнение, а поломка:
+        // спрашиваем о значении только короткое название, а не фразу из вопроса.
+        if (name.split(' ').size > 2) return null
+        return AssistantReply(
+            ai.nova.core.web.EntityResolver.question(name, lookup.ambiguous, sources),
+            expectFollowUp = true,
+            personaStyled = true,
+        )
+    }
+
+    /**
+     * Проверка ответа по фактам — обязательный шаг перед показом.
+     *
+     * Если поиск был, каждое утверждение черновика сверяется с найденными фактами: подтверждённое
+     * остаётся, выдуманное и чужое по теме убирается, спорное помечается. Без источников ответ
+     * остаётся знанием модели — но и ссылок, и мнимой «проверенности» у него нет.
+     */
+    private fun ground(
+        draft: String,
+        found: ai.nova.core.web.ResearchManager.Research?,
+        entity: ai.nova.core.web.Entity?,
+        shape: ai.nova.core.nlp.AnswerShape? = null,
+    ): Grounded {
+        val sources = found?.sources.orEmpty()
+        if (sources.isEmpty()) return Grounded(unverifiedNote(draft, found), emptyList())
+        val facts = ai.nova.core.web.FactExtractor.extract(sources)
+        val checked = ai.nova.core.web.ClaimValidator.validate(draft, facts, entity)
+        Logger.i(
+            TAG,
+            "проверка ответа: подтверждено ${checked.supported}, спорных " +
+                "${checked.claims.count { it.status == ai.nova.core.web.ClaimStatus.CONFLICTING }}, " +
+                "убрано ${checked.dropped}",
+        )
+        if (checked.dropped > 0) {
+            checked.claims.filter { it.status == ai.nova.core.web.ClaimStatus.CONTRADICTED ||
+                it.status == ai.nova.core.web.ClaimStatus.UNVERIFIED }
+                .take(3)
+                .forEach { Logger.d(TAG, "убрано (${it.status}): ${it.text.take(120)}") }
+        }
+        // Подтверждений нет вовсе: честно говорим об ограничении, а не выдаём догадку за факт.
+        if (checked.text.isEmpty()) {
+            // Пересказ модели не подтвердился, но источники по теме — отвечаем их словами, а не молчим.
+            val quote = facts.take(3).joinToString(" ") { it.text }
+            if (quote.length >= 60) return Grounded(quote, sources.take(2), note = LIMIT_NOTE)
+            val plain = sources.firstOrNull()?.snippet.orEmpty().take(400).trim()
+            if (plain.length >= 60) return Grounded(plain, sources.take(1), note = LIMIT_NOTE)
+            // Ссылку не прикладываем: она не подтверждает ни одного слова ответа.
+            return Grounded(NO_SUPPORT, emptyList())
+        }
+        val used = checked.usedSources.mapNotNull { sources.getOrNull(it - 1) }
+            .ifEmpty { sources }
+        // Первое предложение — что это вообще такое. Модель его часто переписывает своими словами,
+        // и проверка его убирает; тогда берём определение прямо из источника: оно верное по определению.
+        // Определение предмета в начале уместно в рассказе, а не в ответе на конкретный вопрос:
+        // на «а какая у неё последняя версия» человек хочет версию, а не «Windows 11 — операционная система…».
+        val opener = if (shape != null && !shape.wantsSections) null else opening(facts, checked.text, entity)
+        val body = if (opener == null) checked.text else opener + "\n\n" + checked.text
+        val text = if (checked.note != null) body + " " + checked.note else body
+        return Grounded(text, used)
+    }
+
+    /** Определение предмета из первого факта, если ответ начинается сразу с деталей. */
+    private fun opening(
+        facts: List<ai.nova.core.web.WebFact>,
+        text: String,
+        entity: ai.nova.core.web.Entity?,
+    ): String? {
+        val name = entity?.name?.substringBefore(' ')?.takeIf { it.length >= 4 } ?: return null
+        val stem = ai.nova.core.nlp.TextAnalysis.stems(name).firstOrNull() ?: return null
+        // Ответ уже начинается с определения — второй не нужен.
+        val head = text.take(60).lowercase().replace('ё', 'е')
+        if (head.contains(stem)) return null
+        // Сначала определение с тире («Зимородок — небольшая птица…»), иначе первое упоминание предмета.
+        return facts.firstOrNull { fact ->
+            val t = fact.text.lowercase().replace('ё', 'е')
+            t.contains(stem) && t.contains(" — ") && fact.text.length <= 240
+        }?.text ?: facts.firstOrNull { it.text.lowercase().replace('ё', 'е').contains(stem) }?.text?.take(240)
+    }
+
+    /** Ответ и источники, которые его действительно подтверждают. */
+    private class Grounded(
+        val text: String,
+        val sources: List<ai.nova.core.web.WebSource>,
+        val note: String? = null,
+    )
+
+    /**
+     * Человек прямо просит проверить: «поищи в интернете», «исследуй». Тогда не ждём решения модели,
+     * а сразу приносим материалы — он этого и хотел. В режиме «без интернета» просьба игнорируется.
+     */
+    private fun wantsResearch(
+        text: String,
+        cfg: AssistantSettings,
+        intent: ai.nova.core.nlp.QueryIntent? = null,
+    ): Boolean {
+        if (cfg.webMode == ai.nova.core.web.WebMode.OFF) return false
+        if (cfg.webMode == ai.nova.core.web.WebMode.RESEARCH) return true
+        val t = RuTokenizer.normalize(text)
+        // Прямая просьба и вопросы, где ответ по памяти устарел в любом случае: версии, курсы, цены,
+        // расписания, новости, «последняя», «сейчас». Остальное модель отвечает сама.
+        // Даты встроенная модель путает («10 ноября 2022» вместо 5 октября 2021), а проверяемая
+        // дата стоит одного поиска: ошибка в годе хуже, чем лишние секунды ожидания.
+        // Перечень по памяти не собрать: модель называет первое, что вспомнит, и путает эпохи
+        // («легионы» у неё то римские, то китайские). Страницы поиска дают настоящие названия.
+        val stale = intent != null && (
+            intent.fresh && intent.shape.asksForFact ||
+                intent.shape == ai.nova.core.nlp.AnswerShape.DATE ||
+                intent.shape == ai.nova.core.nlp.AnswerShape.LIST
+            )
+        return RESEARCH_HINT.containsMatchIn(t) || FRESH_FACTS.containsMatchIn(t) || stale
+    }
+
+    /** Ответ без служебной строки «ПОИСК: …»: если кроме неё ничего нет — null, ответа нет. */
+    private fun stripSearchRequest(answer: String?): String? =
+        answer?.let { SEARCH_REQUEST.replace(it, " ") }?.replace(Regex("""\s{2,}"""), " ")?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** Модель просит поиск строкой «ПОИСК: запрос» — это её собственное решение, а не список слов. */
+    private fun searchRequest(answer: String?): String? {
+        val text = answer?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        return SEARCH_REQUEST.find(text)?.groupValues?.get(1)?.trim()?.takeIf { it.length in 2..120 }
+    }
+
+    /**
+     * Запрос в интернет из просьбы модели. «ПОИСК: рыбалка, щука, вода, приманка, глубина» — это список
+     * слов, а не запрос: по нему находится статья «Рыбалка». Такой список заменяем самим вопросом.
+     */
+    private fun searchQuery(asked: String, question: String): String {
+        val words = asked.split(',', ';', '·').map { it.trim() }.filter { it.isNotEmpty() }
+        return if (words.size >= 3) question else asked
+    }
+
+    /** Ответ и правда перечень: две строки и больше начинаются с маркера пункта. */
+    private fun hasListItems(reply: String): Boolean = reply.lineSequence()
+        .map { it.trim() }
+        .count { it.startsWith("•") || it.startsWith("- ") || it.startsWith("* ") || NUMBERED_LINE.containsMatchIn(it) } >= 2
+
+    /**
+     * Просьба модели о поиске говорит о другом предмете: в ней есть слово, которого нет в вопросе.
+     * «Warhammer 40 000 лояльные легионы» против «какие легионы лояльны императору» — другой предмет,
+     * а «какие легионы лояльны императору» против того же вопроса — тот же.
+     */
+    private fun anotherTopic(asked: String, question: String): Boolean {
+        val known = RuTokenizer.normalize(question).split(' ').filter { it.length >= 4 }.toSet()
+        val fresh = RuTokenizer.normalize(asked).split(' ').filter { it.length >= 4 && it !in known }
+        return fresh.size >= 1
+    }
+
+    /** Модель вместо ответа сказала, что не знает: повод сходить в интернет, а не готовый ответ. */
+    private fun looksUnsure(reply: String): Boolean {
+        if (reply.length > 260) return false
+        val r = RuTokenizer.normalize(reply)
+        return UNSURE.containsMatchIn(r)
+    }
+
+    /** Честная пометка, если проверить в интернете не удалось: ответ остаётся, но без проверки. */
+    private fun unverifiedNote(answer: String, found: ai.nova.core.web.ResearchManager.Research?): String {
+        if (found == null || found.sources.isNotEmpty()) return answer
+        if (answer.isBlank() || answer.contains(NOT_VERIFIED)) return answer
+        return "$answer $NOT_VERIFIED"
     }
 
     /** Вопрос о мире, а не команда и не вопрос о своих записях. */
@@ -598,8 +1057,20 @@ class AssistantEngine(
         if (COMMAND_VERB.containsMatchIn(t)) return false
         if (PERSONAL_TOPIC.containsMatchIn(t)) return false
         if (text.trim().endsWith("?") || QUESTION_WORD.containsMatchIn(t) || QUESTION_INSIDE.containsMatchIn(t)) return true
+        // «Назови все легионы», «сравни Москву и Питер» — просьба о знаниях, а не команда телефону.
+        if (ASK_FOR_KNOWLEDGE.containsMatchIn(t)) return true
         // «игра года 2026» без вопросительного слова — всё равно фактический вопрос: год выдаёт запрос о событии.
         return YEAR_IN_TEXT.containsMatchIn(t) && t.any { it == ' ' }
+    }
+
+    /**
+     * Похоже на просьбу что-то сделать, а не на вопрос: «надо не забыть позвонить маме».
+     * Влияет только на порядок попыток (команда, потом разговор) и никогда не отменяет ответ модели.
+     */
+    private fun looksLikeActionRequest(text: String): Boolean {
+        if (text.trim().endsWith("?")) return false
+        val t = ai.nova.core.nlp.RuTokenizer.normalize(text)
+        return COMMAND_VERB.containsMatchIn(t) || ACTION_INTENT.containsMatchIn(t)
     }
 
     /** Модель вместо ответа сказала, что не поняла фразу. */
@@ -613,19 +1084,63 @@ class AssistantEngine(
 
     /** Ответ модели как собеседника — без инструкции про JSON и действия. */
     private suspend fun chatReply(provider: AIProvider, text: String, cfg: AssistantSettings): AssistantReply? {
-        val system = ai.nova.core.ai.LocalChat.systemPrompt(cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt) +
-            researchFacts(text)?.let { "\n\n$it" }.orEmpty()
-        val history = (if (cfg.locked) emptyList() else context.messages.takeLast(6)) + ChatMessage(ChatMessage.Role.USER, text)
-        val answer = try {
-            provider.complete(AIRequest(system = system, messages = history, maxTokens = 300)).text.trim()
+        val entity = rememberEntity(text)
+        // Что именно спросили — до генерации, как и на телефоне.
+        val intent = ai.nova.core.nlp.IntentResolver.of(text, (context.topicEntity ?: entity)?.name)
+        val base = ai.nova.core.ai.LocalChat.systemPrompt(
+            cfg.assistantName, cfg.userName, cfg.persona.personality.localPrompt, intent,
+        )
+        // История — тот же разговор с Новой, что и на телефоне: после перезапуска «а почему он?»
+        // должно пониматься так же. На блокировке историю не отдаём: в ней могут быть личные данные.
+        val history = (if (cfg.locked) emptyList() else localHistory()) + ChatMessage(ChatMessage.Role.USER, text)
+        // Модель отвечает первой: свои знания — основной источник, интернет — подспорье.
+        suspend fun ask(question: String, materials: ai.nova.core.web.ResearchManager.Research?): String? = try {
+            provider.complete(
+                AIRequest(
+                    system = withMaterials(base, question, materials, context.topicEntity, intent),
+                    messages = history,
+                    maxTokens = ANSWER_TOKENS,
+                ),
+            ).text.trim()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Logger.w(TAG, "Разговорный ответ не получился", e)
-            return null
+            null
         }
-        if (answer.isEmpty() || looksLikeRefusal(answer)) return localAnswer(text, cfg)
-        return AssistantReply(answer, usedAI = true, link = lastResearchLink, personaStyled = true)
+        // Тот же сценарий, что и у встроенной модели: свои знания первыми, интернет — по нужде.
+        val turn = conversationAnswer(text, cfg, entity, worldOnly = false, intent = intent) { question, found, _ ->
+            ask(question, found)
+        }
+        turn.clarify?.let { return it }
+        val found = turn.found
+        val answer = turn.text
+        if (answer.isNullOrEmpty() || looksLikeRefusal(answer)) return localAnswer(text, cfg)
+        // Перед показом — та же проверка фактов, что и для ответа на телефоне.
+        val grounded = ground(answer, found, context.topicEntity ?: entity, intent.shape)
+        return AssistantReply(
+            text = ai.nova.core.web.AnswerFormatter.display(
+                grounded.text, grounded.sources, (context.topicEntity ?: entity)?.kind, intent.shape,
+            ),
+            spokenText = ai.nova.core.web.AnswerFormatter.spoken(grounded.text, grounded.sources),
+            sources = grounded.sources,
+            usedAI = true,
+            link = grounded.sources.firstOrNull()?.url,
+            personaStyled = true,
+        )
+    }
+
+    /** Системный промпт с материалами поиска (если они есть). */
+    private fun withMaterials(
+        base: String,
+        question: String,
+        found: ai.nova.core.web.ResearchManager.Research?,
+        entity: ai.nova.core.web.Entity? = null,
+        intent: ai.nova.core.nlp.QueryIntent? = null,
+    ): String {
+        val sources = found?.sources.orEmpty()
+        if (sources.isEmpty()) return base
+        return ai.nova.core.web.ResearchAnalyzer.system(question, sources, entity, intent)
     }
 
     /**
@@ -1324,8 +1839,9 @@ class AssistantEngine(
         }
         REPEAT_TOPIC.find(n)?.let { m -> repeatAbout(m.groupValues[1].trim().trimEnd('.', '!', ',', '?'), cfg)?.let { return it } }
         skills?.let { sk ->
-            skillReply(sk.more(text, cfg, skillAi), cfg)?.let { return it }
-            skillReply(sk.followUp(text, cfg, skillAi), cfg)?.let { return it }
+            val ai = skillsAi()
+            skillReply(sk.more(text, cfg, ai), cfg)?.let { return it }
+            skillReply(sk.followUp(text, cfg, ai), cfg)?.let { return it }
         }
         if (fresh && MORE.containsMatchIn(n)) dialog.lastMoreable?.let { return process(it, cfg) }
         // «Отмени последнее» сразу после «выпила стакан воды» — отменяем отметку.
@@ -1370,12 +1886,32 @@ class AssistantEngine(
         return AssistantReply(answer.trim(), sensitive = true)
     }
 
+    /**
+     * В последних сообщениях была игра. Состояние игры живёт в памяти: после перезапуска приложения
+     * его уже нет, а в истории разговора ходы остались — и модель по ним продолжала игру.
+     */
+    private suspend fun gameInHistory(): Boolean = runCatching {
+        conversations.recent(14).any { ai.nova.core.skills.Game.markerIn(it.content) }
+    }.getOrDefault(false)
+
     /** Фраза — команда (расход, задача, телефон, список)? Тогда она прерывает игру или ожидание навыка. */
     private fun isCommand(text: String): Boolean = runCatching {
         localParser.parse(text, time.now(), time.zone())?.actions?.isNotEmpty() == true || special.parse(text, time.today()) != null
     }.getOrDefault(false)
 
-    private suspend fun runSkills(text: String, cfg: AssistantSettings): AssistantReply? = skillReply(skills?.handle(text, cfg, skillAi), cfg)
+    /**
+     * Модель для навыков — только если она действительно ответит: встроенная загружена или включено
+     * облако. Навыки по этому признаку решают, отвечать самим (Википедия) или отдать вопрос модели.
+     */
+    private suspend fun skillsAi(): ai.nova.core.skills.SkillAi? {
+        if (localChat?.available == true) return skillAi
+        if (!settings().useAI) return null
+        val cloud = try { aiProvider() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+        return if (cloud != null) skillAi else null
+    }
+
+    private suspend fun runSkills(text: String, cfg: AssistantSettings): AssistantReply? =
+        skillReply(skills?.handle(text, cfg, skillsAi()), cfg)
 
     /**
      * Маршрут и «куда ехать?» — до навыков, облака и поиска в интернете.
@@ -1426,6 +1962,13 @@ class AssistantEngine(
         if (cfg.locked && cfg.lockPolicy?.any == false) {
             return AssistantReply("Разблокируйте телефон — без разблокировки я не отвечаю. Это можно разрешить в настройках Нова.")
         }
+        // 0. «Отправь всё на компьютер», «синхронизируйся» — это не вопрос модели, а обмен с
+        // привязанными устройствами. Раньше фраза уходила офлайн-модели и получала «мало памяти»,
+        // хотя памяти хватало: нужно было просто отправить данные.
+        SyncCommands.parse(text)?.let { scope ->
+            val result = syncDevices?.invoke() ?: SyncCommands.Result.NoAccount
+            return AssistantReply(SyncCommands.answer(result, scope, syncTarget))
+        }
         // 0. Ждём ответ «YouTube, VK Видео или Rutube?» — выбор запоминается, поиск идёт сразу.
         if (executor.awaitingVideo()) {
             executor.answerVideo(text)?.let { result ->
@@ -1454,6 +1997,16 @@ class AssistantEngine(
         if (skills?.busy == true) {
             if (skills.interruptedBy(text, cfg, ::isCommand)) skills.reset()
             else { skillsTried = true; runSkills(text, cfg)?.let { return it } }
+        }
+        // 0.2. Явное «сдаюсь» после игры: игру заканчиваем сами. Иначе фразу подхватывала модель,
+        // видела в истории ходы «городов» и продолжала игру, засчитывая «сдаюсь» как название города.
+        if ((skills?.playedRecently == true || gameInHistory()) && ai.nova.core.skills.Game.isSurrender(text)) {
+            skills?.reset()
+            skills?.forgetGame()
+            return AssistantReply(
+                "Сдаюсь принято — игру заканчиваем. Спасибо, было весело! Сыграем ещё — скажите «давай в города».",
+                endsDialog = true,
+            )
         }
         // 0.3. Составная фраза: «найди рецепт борща и запиши его в заметки».
         agentTurn(text, cfg)?.let { return it }
@@ -1523,25 +2076,34 @@ class AssistantEngine(
         deviceFirst(text, cfg)?.let { return it }
         // «Мой размер обуви 38» — факт о себе, а не расход на 38 ₽: спрашиваем раньше моделей.
         offerFact(text)?.let { return it }
-        // 4.95. Встроенная модель на телефоне — до облака: без интернета, без ключей, ничего не уходит наружу.
-        // Правила впереди: если фразу понял разбор команд, модель не спрашиваем — она медленнее и может ошибиться.
-        // Вопрос и живая реплика — ответ как собеседник; остальное — попытка понять фразу как команду.
+        // 4.95. Всё, что не поняли правила, понимает модель. Раньше фраза уходила модели только если
+        // её признавали «вопросом» по списку вопросительных слов: «назови все легионы, лояльные Императору»
+        // в этот список не попадало и получало «не поняла». Теперь решает не список слов, а модель:
+        // она получает исходную фразу вместе с историей разговора и сама решает, вопрос это или команда.
+        // Правила остаются впереди — на них точные, предсказуемые действия (будильник, заметка, расход).
         var devicePlanned = false
+        // Облако только что не ответило (сеть, лимит, сервер лежит): не ждём тот же таймаут ещё раз —
+        // отвечаем на телефоне сразу. Через несколько минут снова пробуем облако.
+        val cloudCooldown = lastAiFailure?.let { java.time.Duration.between(it.at, time.now()).toMillis() < AI_COOLDOWN_MS } == true
         localModel()?.let {
             val known = runCatching { localParser.parse(text, time.now(), time.zone()) }.getOrNull()
             if (known == null) {
-                val chat = ai.nova.core.ai.LocalChat.looksLikeChat(text) ||
-                    ai.nova.core.ai.LocalChat.isStrongChat(text) ||
-                    ai.nova.core.ai.LocalChat.isSmallTalk(text)
-                val answer = if (chat) localAnswer(text, cfg) else onDeviceCommand(text, cfg).also { devicePlanned = true }
-                answer?.let { reply -> return reply }
+                // Похоже на просьбу что-то сделать — сначала пробуем понять фразу как команду.
+                if (looksLikeActionRequest(text)) {
+                    devicePlanned = true
+                    onDeviceCommand(text, cfg)?.let { reply -> return reply }
+                }
+                // Вопрос и живая реплика: отвечает модель — на телефоне без интернета.
+                // Не ответила (или сказала «не поняла») — дальше пробуем облако, если оно включено.
+                localAnswer(text, cfg)?.let { reply -> return reply }
+                if (!devicePlanned) {
+                    devicePlanned = true
+                    onDeviceCommand(text, cfg)?.let { reply -> return reply }
+                }
             }
         }
         // 5. Облачный AI — только если он включён и доступен; иначе офлайн-парсер.
         var aiError: AIException? = null
-        // Облако только что не ответило (сеть, лимит, сервер лежит): не ждём тот же таймаут ещё раз —
-        // отвечаем на телефоне сразу. Через несколько минут снова пробуем облако.
-        val cloudCooldown = lastAiFailure?.let { java.time.Duration.between(it.at, time.now()).toMillis() < AI_COOLDOWN_MS } == true
         if (cfg.useAI && cloudCooldown) {
             Logger.w(TAG, "Облачный AI недавно не ответил — отвечаю на устройстве")
             aiError = AIException.Network(null)
@@ -1555,15 +2117,16 @@ class AssistantEngine(
                     val plan = guardDeviceActions(planWithAI(provider, text, cfg), text)
                     lastAiFailure = null
                     val used = (provider as? ChainAIProvider)?.lastUsed ?: provider
-                    // Разговор, а не команда: модель ответила «не поняла команду» (или ничего не ответила).
-                    // Спрашиваем её же как собеседника, без инструкции про JSON — на этом «Начни разговор» не ломался.
-                    if (plan.actions.isEmpty() && plan.slot == null && isChatTurn(text, cfg) && looksLikeRefusal(plan.reply)) {
-                        chatReply(provider, text, cfg)?.let { answer ->
-                            return answer.copy(usedAI = true, provider = "${used.type.title} · ${used.model}")
-                        }
+                    val label = "${used.type.title} · ${used.model}"
+                    // Модель не нашла ни действия, ни ответа — или отделалась «не поняла команду».
+                    // Спрашиваем её же как собеседника, без инструкции про JSON: на любой вопрос
+                    // должен быть ответ, а не отказ. Если и тут пусто — идём дальше по локальным путям.
+                    if (plan.actions.isEmpty() && plan.slot == null && (plan.reply.isBlank() || looksLikeRefusal(plan.reply))) {
+                        Logger.w(TAG, "Модель не ответила на фразу — спрашиваю как собеседника")
+                        chatReply(provider, text, cfg)?.let { answer -> return answer.copy(usedAI = true, provider = label) }
+                    } else {
+                        return execute(plan, usedAI = true, offline = false, name = cfg.assistantName).copy(provider = label)
                     }
-                    return execute(plan, usedAI = true, offline = false, name = cfg.assistantName)
-                        .copy(provider = "${used.type.title} · ${used.model}")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: AIException) {
@@ -1581,8 +2144,10 @@ class AssistantEngine(
         // «Посоветуй, чем заняться в выходные» — просьба, а не задача на выходные.
         if (ai.nova.core.ai.LocalChat.isStrongChat(text)) localAnswer(text, cfg)?.let { return it }
         val parsed = localParser.parse(text, time.now(), time.zone())
-        // Вопрос или просьба, которую не понял разбор команд, — отвечает офлайн-модель, а не «сохранить заметкой?».
-        if (parsed == null && ai.nova.core.ai.LocalChat.looksLikeChat(text)) localAnswer(text, cfg)?.let { return it }
+        // Модель на телефоне — последний шанс понять фразу до честного «модели нет».
+        // Раньше здесь стояла проверка «похоже на вопрос», и всё, что в неё не попадало,
+        // уходило в «сохранить как заметку?». Вопрос больше не превращается в заметку никогда.
+        if (parsed == null) localAnswer(text, cfg)?.let { return it }
         // Фразу не поняли правила: офлайн-модель переписывает её в короткую команду, а выполняет
         // её тот же разбор — действия не выдумываются и опасное по-прежнему требует подтверждения.
         // Если модель уже пробовала до облака, второй раз её не спрашиваем.
@@ -1592,9 +2157,13 @@ class AssistantEngine(
             val reply = execute(local, usedAI = false, offline = cfg.useAI, name = cfg.assistantName)
             // «Как приготовить плов» — не поиск по записям: если в записях пусто, отвечает офлайн-модель.
             // Вопрос о себе («что я люблю…», «где мой паспорт») модели не отдаём — она не знает ваших записей.
-            if (local.actions.isNotEmpty() && local.actions.all { it is AssistantAction.Search } && reply.text.startsWith("Ничего не нашла") &&
-                ai.nova.core.ai.LocalChat.looksLikeChat(text) && !Regex("""(?:^|\s)(?:я|мой|моя|моё|мое|мои|моего|моей|моих)(?:\s|$)""").containsMatchIn(text.lowercase())
-            ) localAnswer(text, cfg)?.let { return it }
+            val onlySearch = local.actions.isNotEmpty() && local.actions.all { it is AssistantAction.Search }
+            val general = onlySearch && ai.nova.core.ai.LocalChat.looksLikeChat(text) && !aboutOwnRecords(text)
+            // На блокировке поиск по записям закрыт, но общий вопрос («кто такой зимородок») — не личные
+            // данные: на него отвечаем как обычно, а не просим разблокировать телефон.
+            if (general && (reply.text.startsWith("Ничего не нашла") || reply.text.startsWith("Разблокируйте"))) {
+                localAnswer(text, cfg)?.let { return it }
+            }
             val note = when (aiError) {
                 is AIException.Unauthorized -> " (AI: ключ не принят — выполнено на устройстве)"
                 else -> ""
@@ -1605,16 +2174,32 @@ class AssistantEngine(
         }
         localAnswer(text, cfg)?.let { return it }
         if (parsed != null) runCatching { onNotUnderstood(text) }
-        val reason = when {
-            !cfg.useAI -> "Не совсем поняла."
-            aiError is AIException.NotConfigured || aiError == null -> "Не поняла, а облачный AI не настроен."
-            else -> "Не поняла, а облачный AI недоступен: ${aiError?.message}"
+        // Ответить нечем: правила фразу не поняли, а модели нет. Говорим честно, что именно нужно,
+        // вместо «не поняла запрос» и списка команд — человек спрашивал, а не ошибался в команде.
+        val blocked = when {
+            aiError is AIException.NotConfigured || aiError is AIException.Unauthorized ->
+                "Ключ облачного AI не принят. Проверьте его в настройках — и спросите ещё раз."
+            aiError != null -> "Облачный AI сейчас недоступен. Отвечу, когда связь вернётся."
+            localChat == null -> noModelText(cfg)
+            // Модель есть, но не смогла: причину знает она сама — говорим её, а не «не ответила».
+            localChat?.problem != null -> "Модель не запустилась: ${localChat?.problem}. " +
+                "Закройте лишние приложения и спросите ещё раз или выберите модель поменьше в настройках."
+            else -> "Модель не ответила. Спросите ещё раз через минуту."
         }
-        return AssistantReply(
-            "$reason Попробуйте сказать иначе, например: «расход 500 рублей на продукты», «добавь задачу…», " +
-                "«напомни завтра в 10 утра…», «что у меня на сегодня». Скажите «что ты умеешь» — расскажу подробнее.",
-            offline = cfg.useAI,
-        )
+        return AssistantReply(blocked, offline = cfg.useAI)
+    }
+
+    /**
+     * Ответ на фразу, которую правила не поняли, а модели нет. Это не «не поняла запрос»: человеку
+     * говорим, чего не хватает для ответа на любые вопросы, и своим тоном — характер слышен и здесь.
+     */
+    private fun noModelText(cfg: AssistantSettings): String = when (cfg.persona) {
+        Persona.CARING -> "Извините, без модели я на свободные вопросы не отвечу. " +
+            "Включите модель на телефоне в настройках — и спрашивайте о чём угодно."
+        Persona.BUSINESS -> "Модель не включена. Свободный вопрос не отвечу. " +
+            "Включите модель на телефоне или облачный AI в настройках."
+        Persona.PLAYFUL -> "Ой, без модели я не посоображаю. Включите модель на телефоне в настройках — " +
+            "и спрашивайте что угодно."
     }
 
     /**
@@ -1800,6 +2385,10 @@ class AssistantEngine(
         return AssistantReply("Чтобы переводить любые фразы, подключите облачный AI в настройках. Без интернета я знаю только самые частые: «привет», «спасибо», «как дела»…")
     }
 
+    /** Вопрос о своих записях («что я записала про маму», «где мой паспорт»), а не общий. */
+    private fun aboutOwnRecords(text: String): Boolean =
+        Regex("""(?:^|\s)(?:я|мой|моя|моё|мое|мои|моего|моей|моих)(?:\s|$)""").containsMatchIn(text.lowercase())
+
     /** Короткая причина сбоя AI для подписи под ответом. */
     private fun shortReason(e: AIException): String = when (e) {
         is AIException.Unauthorized -> "ключ не принят"
@@ -1901,7 +2490,7 @@ class AssistantEngine(
         val onlyMutations = result.outcomes.all { it.kind == Outcome.Kind.CHANGED }
         val parts = ArrayList<String>()
         when {
-            plan.actions.isEmpty() -> parts += plan.reply.ifBlank { "Не совсем поняла. Повторите, пожалуйста, иначе." }
+            plan.actions.isEmpty() -> parts += plan.reply.ifBlank { "Уточните, что сделать?" }
             // Для изменений AI-ответ звучит естественнее, но только если всё действительно выполнено.
             onlyMutations && plan.reply.isNotBlank() && !result.hasErrors && result.outcomes.isNotEmpty() -> parts += plan.reply
             else -> parts += result.outcomes.map { it.text }
@@ -1957,10 +2546,9 @@ class AssistantEngine(
     }
 
     /**
-     * Фраза не распознана локальными правилами:
-     *  - в диалоге о записи (мозговой штурм) — дописываем сказанное в неё;
-     *  - повествовательная фраза — предлагаем сохранить заметкой (не теряем мысль);
-     *  - иначе — null (подсказка, что умею).
+     * Фраза не распознана локальными правилами. Единственный оставшийся случай — диалог о записи
+     * (мозговой штурм): дописываем сказанное в неё. Всё остальное уходит модели, а не в «сохранить
+     * заметкой?»: человек мог задать вопрос, и превращать его в заметку нельзя.
      */
     private fun localFallback(text: String, cfg: AssistantSettings): AssistantPlan? {
         val focus = context.focus
@@ -1969,12 +2557,6 @@ class AssistantEngine(
                 "", listOf(AssistantAction.AppendNote(TargetRef(focus.id, null, setOf(focus.type)), text.trim().replaceFirstChar { it.uppercase() })),
                 expectFollowUp = true,
             )
-        }
-        val words = text.trim().split(Regex("\\s+")).size
-        // Вопрос — не заметка: «какая игра стала игрой года в 2026 году» человек ждёт ответа, а не записи.
-        val question = text.trim().endsWith("?") || looksLikeWorldQuestion(text)
-        if (!cfg.useAI && words >= 3 && !question) {
-            return AssistantPlan("", emptyList(), slot = SlotRequest.SaveAsNote(text.trim(), "Не совсем поняла команду. Сохранить это как заметку?"))
         }
         return null
     }
@@ -2022,9 +2604,66 @@ class AssistantEngine(
         private const val TAG = "Assistant"
         /** Сколько ждём интернет перед ответом: лучше ответ по памяти, чем долгая тишина. */
         private const val RESEARCH_TIMEOUT_MS = 4000L
+        /**
+         * Сколько ждём полноценное исследование (несколько запросов и страниц). Поиск идёт параллельно,
+         * поэтому обычный ответ приходит за 1–2 секунды, а этот предел — только для медленной сети.
+         */
+        private const val WEB_TIMEOUT_MS = 6000L
+        /**
+         * Сколько токенов разрешаем модели на ответ. Раньше стояло 220 — ответы обрывались на середине
+         * мысли. 550 токенов — это примерно 1800–2200 знаков: с запасом для развёрнутого ответа, но
+         * телефон успевает договорить его вслух.
+         */
+        private const val ANSWER_TOKENS = 550
+        /** Сколько источников отдаём модели: энциклопедия плюс страницы поиска. */
+        private const val LOOKUP_SOURCES = 5
+        /** Сколько страниц поиска добавляем к энциклопедической статье. */
+        private const val EXTRA_SOURCES = 2
+        /** Энциклопедическую статью берём вступлением: дальше идут легенды карт и мелочи. */
+        private const val ENCYCLOPEDIA_CHARS = 600
+        /** Вопрос, ответ на который меняется каждый день: по памяти тут отвечать нельзя. */
+        private val FRESH_FACTS = Regex(
+            """(?iu)(?:последн(?:яя|ий|ее|ие)\s+(?:верси|обновлени|новост)|свеж(?:ая|ие|ую)\s+(?:верси|данн)|""" +
+                """курс\s+(?:доллара|евро|валют|рубл|битко)|цены?\s+на|сколько\s+(?:сейчас\s+)?стоит|""" +
+                """расписани|последние\s+новости|новости\s+за|кто\s+выиграл|счёт\s+матча|результат\s+матча)""",
+        )
+        /** Явная просьба проверить: поиск уместен сразу, не дожидаясь решения модели. */
+        private val RESEARCH_HINT = Regex(
+            """(?iu)(?:поищи|поискать|исследуй|изучи подробно|разберись подробно|проверь информацию|""" +
+                """(?:найди|посмотри|проверь|глянь|поищи)\s+(?:это\s+)?в\s+(?:интернете|сети|гугле)|""" +
+                """что пишут в интернете)""",
+        )
+        /**
+         * «ПОИСК: запрос» — так модель сама просит свежие данные.
+         *
+         * В JVM флаг `(?i)` без `(?u)` не сворачивает регистр кириллицы, поэтому «ПОИСК:» иначе не ловился.
+         */
+        private val SEARCH_REQUEST = Regex("""(?imu)(?:^|\s)\[?поиск\s*[:：]\s*(.{2,120}?)\]?(?:\s|$|\.)""")
+        /** Строка перечня: «1.», «1)», «2 —». Модель нумерует пункты по-разному. */
+        private val NUMBERED_LINE = Regex("""^\d{1,2}[.)]\s+""")
+        /** Модель не уверена — повод проверить в интернете. */
+        private val UNSURE = Regex(
+            """(?iu)(?:не\s+знаю|не\s+уверен\w*|не\s+могу\s+(?:ответить|сказать|подтвердить)|""" +
+                """у\s+меня\s+нет\s+(?:информации|данных)|информации\s+(?:нет|не\s+хватает)|""" +
+                """не\s+располагаю|мне\s+неизвестно|затрудняюсь\s+ответить)""",
+        )
+        /** Пометка к ответу, который не удалось проверить по интернету. */
+        private const val NOT_VERIFIED = "Проверить в интернете сейчас не удалось, так что это без проверки."
+        /** Источники открылись, но ни одного утверждения ответа не подтвердили: догадку за факт не выдаём. */
+        private const val NO_SUPPORT = "В найденных источниках этому нет подтверждения, поэтому рассказывать не буду: не хочу выдавать догадку за факт."
+        /** Та же честная оговорка, что и после проверки утверждений. */
+        private const val LIMIT_NOTE = ai.nova.core.web.ClaimValidator.LIMIT_NOTE
         /** Глагол действия: фраза остаётся командой, даже если начинается с «как» или кончается «?». */
         private val COMMAND_VERB = Regex(
             """(?:^|\s)(?:включи|включай|выключи|переключи|поставь|поставьте|включите|выключите|установи|скачай|открой|откройте|запусти|позвони|позвоните|напиши|напишите|отправь|прочитай|прочти|покажи|покажите|запиши|запишите|добавь|добавьте|напомни|напомните|купи|купите|удали|убери|отмени|найди|поищи|закажи|забронируй|создай|сделай|переведи|загугли|построй)(?:\s|$)""",
+        )
+        /** Просьба о знаниях: «назови», «перечисли», «сравни», «опиши». */
+        private val ASK_FOR_KNOWLEDGE = Regex(
+            """(?:^|\s)(?:назови|назовите|перечисли|перечислите|сравни|сравните|опиши|опишите|объясни|объясните)(?:\s|$)""",
+        )
+        /** «Надо», «пора», «не забыть» — человек просит действие, даже без глагола команды. */
+        private val ACTION_INTENT = Regex(
+            """(?:^|\s)(?:надо|нужно|пора|хочу|хотел\w*|не\s+забуд\w*|не\s+забыть|купить|позвонить|напомнить|сохрани|запиши|добавь)(?:\s|$)""",
         )
         /** Вопрос о своих записях, деньгах и устройстве: там интернет не нужен. */
         private val PERSONAL_TOPIC = Regex(

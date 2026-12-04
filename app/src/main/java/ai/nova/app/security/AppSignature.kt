@@ -11,6 +11,35 @@ import java.security.MessageDigest
  * убедиться, что стоит настоящая Нова, — сверить этот отпечаток с опубликованным в docs/SIGNING.md.
  */
 object AppSignature {
+    @Volatile
+    private var checksum: String? = null
+
+    /**
+     * SHA-256 самого установленного APK — в отличие от отпечатка ключа он **свой у каждого релиза**.
+     * Именно его публикует SHA256SUMS.txt в релизе: по нему видно, что APK не подменили по дороге,
+     * даже если ключ подписи тот же (ключ обязан быть один, иначе Android не поставит обновление).
+     */
+    suspend fun checksum(context: Context): String? {
+        checksum?.let { return it }
+        val value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val apk = java.io.File(context.applicationInfo.sourceDir)
+                val digest = MessageDigest.getInstance("SHA-256")
+                apk.inputStream().use { input ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        digest.update(buf, 0, n)
+                    }
+                }
+                digest.digest().joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+        }
+        if (value != null) checksum = value
+        return value
+    }
+
     /** SHA-256 текущего сертификата подписи в виде «AB:CD:…»; null — не удалось прочитать. */
     fun fingerprint(context: Context): String? = runCatching {
         val pm = context.packageManager

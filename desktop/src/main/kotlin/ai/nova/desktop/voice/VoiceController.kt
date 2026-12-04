@@ -34,6 +34,11 @@ class VoiceController(private val c: DesktopContainer) {
     val state: StateFlow<State> = _state
     private var job: Job? = null
     private var errorJob: Job? = null
+    /** Режим ожидания по имени: слушаем фон и ждём «Нова» / «Джарвис». */
+    private var wakeJob: Job? = null
+    private val _waiting = MutableStateFlow(false)
+    /** Ждём имя: на виджете и в чате видно, что микрофон слушает. */
+    val waitingForName: StateFlow<Boolean> = _waiting
     /** Пользователь прервал — диалог не продолжаем. */
     @Volatile private var interrupted = false
 
@@ -85,12 +90,14 @@ class VoiceController(private val c: DesktopContainer) {
         interrupted = true
         input.stop(); stopSpeech(); job?.cancel()
         _state.value = State.Idle
+        // Слушание по имени продолжается: человек остановил разговор, а не ожидание команды.
+        if (c.settings.value.wakeWord) startWakeWord() else stopWakeWord()
     }
 
     /** Выход из программы. */
     fun shutdown() {
         interrupted = true
-        input.stop(); job?.cancel()
+        input.stop(); job?.cancel(); wakeJob?.cancel()
         nova.release(); output.shutdown(); input.close()
     }
 
@@ -113,13 +120,73 @@ class VoiceController(private val c: DesktopContainer) {
         errorJob = c.scope.launch { delay(8_000); if (_state.value is State.Error) _state.value = State.Idle }
     }
 
-    private fun start() {
+    private fun start() = begin(null)
+
+    /**
+     * Режим ожидания: микрофон слушает фон, пока не прозвучит имя ассистента
+     * («Нова», «Джарвис» — любое имя из настроек). Нужен, когда нажимать неудобно:
+     * руки заняты, окно свёрнуто в трей.
+     */
+    fun startWakeWord() {
+        if (wakeJob?.isActive == true) return
+        if (!c.settings.value.wakeWord) return
+        // Разговор закончился — ожидание по имени снова живое, прерывание к нему не относится.
+        interrupted = false
+        wakeJob = c.scope.launch(Dispatchers.IO) {
+            try {
+                if (!input.hasMicrophone()) { Logger.w("Voice", "Ожидание по имени: микрофона нет"); return@launch }
+                if (!input.loaded && !input.prepare()) { Logger.w("Voice", "Ожидание по имени: модель речи не загрузилась"); return@launch }
+                _waiting.value = true
+                while (c.settings.value.wakeWord && !interrupted) {
+                    // Идёт разговор — ожидание молчит: микрофон нужен диалогу.
+                    if (job?.isActive == true) { delay(300); continue }
+                    val heard = runCatching {
+                        input.listen { _, _ -> }
+                    }.getOrElse { delay(1_000); "" }
+                    if (heard.isBlank()) continue
+                    val name = c.settings.value.assistantName
+                    val matcher = ai.nova.core.nlp.WakeWordMatcher(name, aliases = ai.nova.core.nlp.WakeWordMatcher.misheardAliases(name))
+                    if (!matcher.containsWakeWord(heard)) continue
+                    Logger.i("Voice", "Ожидание по имени: «$heard»")
+                    // «Нова, какая погода» — сразу команда. Просто «Нова» — начинаем слушать дальше.
+                    val command = matcher.match(heard)?.command?.trim().orEmpty()
+                    if (command.isNotBlank()) submit(heard) else start()
+                    while (job?.isActive == true && c.settings.value.wakeWord && !interrupted) delay(300)
+                }
+            } finally {
+                _waiting.value = false
+            }
+        }
+    }
+
+    /** Выключили ожидание по имени: отпускаем микрофон. */
+    fun stopWakeWord() {
+        wakeJob?.cancel()
+        wakeJob = null
+        _waiting.value = false
+        if (!loadedByDialog()) runCatching { input.stop() }
+    }
+
+    private fun loadedByDialog(): Boolean = job?.isActive == true
+
+    /**
+     * Фраза уже распознана словом-активатором: разбираем её как голосовую команду,
+     * не дожидаясь второго нажатия на микрофон.
+     */
+    fun submit(phrase: String) = begin(phrase.trim().takeIf { it.isNotBlank() })
+
+    private fun begin(prefill: String?) {
         if (job?.isActive == true) return
         syncDevices()
         interrupted = false
         errorJob?.cancel()
+        // Ожидание по имени могло держать микрофон. Отпускаем его, иначе захват не откроется
+        // и разговор закончится ошибкой «микрофон занят».
+        if (wakeJob?.isActive == true) input.stop()
+        var pending = prefill
         job = c.scope.launch(Dispatchers.IO) {
             try {
+                if (wakeJob?.isActive == true) delay(250)
                 if (input.modelDir() == null) {
                     _state.value = State.Preparing(0)
                     if (!input.ensureModel { _state.value = State.Preparing(it) }) {
@@ -137,25 +204,38 @@ class VoiceController(private val c: DesktopContainer) {
                     if (!input.prepare()) { fail("Модель речи повреждена. Переустановите Нова."); return@launch }
                     if (interrupted) { _state.value = State.Idle; return@launch }
                 }
-                var rounds = 0
-                while (rounds < 3 && !interrupted) {
-                    rounds++
-                    _state.value = State.Listening("", 0f)
-                    val heard = try {
-                        input.listen { partial, level -> if (_state.value is State.Listening) _state.value = State.Listening(partial, level) }
-                    } catch (e: Exception) {
-                        Logger.w("Voice", "Микрофон недоступен", e)
-                        fail("Микрофон занят другой программой или недоступен.")
-                        return@launch
+                // Диалог идёт, пока человек сам его не прервёт: нажал «стоп»/Esc, сказал «хватит»
+                // или просто замолчал (микрофон вернул пустую фразу). Раньше после ответа Нова
+                // выключалась — приходилось каждый раз жать микрофон заново.
+                while (!interrupted) {
+                    // Первая фраза может прийти уже распознанной — словом-активатором.
+                    val ready = pending
+                    pending = null
+                    val heard = if (ready != null) ready else {
+                        _state.value = State.Listening("", 0f)
+                        try {
+                            input.listen { partial, level -> if (_state.value is State.Listening) _state.value = State.Listening(partial, level) }
+                        } catch (e: Exception) {
+                            Logger.w("Voice", "Микрофон недоступен", e)
+                            fail("Микрофон занят другой программой или недоступен.")
+                            return@launch
+                        }
                     }
                     if (heard.isBlank() || interrupted) break
                     _state.value = State.Thinking(heard)
                     val reply = c.send(heard, InputSource.VOICE) ?: break
                     speak(reply)
-                    val again = c.settings.value.dialogMode && (reply.awaitingAnswer || reply.awaitingConfirmation) && !reply.endsDialog
+                    if (reply.endsDialog || interrupted) break
+                    // Первый заход продолжается всегда: человек уже начал разговор. Дальше — только
+                    // если включён диалоговый режим (иначе одноразовый вопрос после ответа-вопроса).
+                    val again = c.settings.value.dialogMode || reply.awaitingAnswer || reply.awaitingConfirmation
                     if (!again) break
+                    // Пауза, чтобы микрофон не поймал хвост собственной речи Нова.
+                    delay(250)
                 }
                 if (_state.value !is State.Error) _state.value = State.Idle
+                // Разговор закончился — снова ждём имя, если ожидание включено.
+                if (c.settings.value.wakeWord && wakeJob?.isActive != true) startWakeWord()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -170,7 +250,7 @@ class VoiceController(private val c: DesktopContainer) {
         val s = c.settings.value
         if (!s.voiceReplies || !canSpeak || reply.text.isBlank() || interrupted) return
         _state.value = State.Speaking(reply.text)
-        withContext(Dispatchers.IO) { say(SpeechText.forSpeech(reply.text)) }
+        withContext(Dispatchers.IO) { say(SpeechText.forSpeech(reply.spokenText ?: reply.text)) }
         if (_state.value is State.Speaking) _state.value = State.Idle
     }
 }

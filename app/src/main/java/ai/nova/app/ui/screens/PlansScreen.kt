@@ -215,6 +215,18 @@ fun PlansScreen(c: AppContainer, segment: Int, onSegment: (Int) -> Unit) {
     editReminder?.let { r ->
         var askDelete by remember { mutableStateOf(false) }
         var pickError by remember(r.id) { mutableStateOf<String?>(null) }
+        var text by rememberSaveable(r.id) { mutableStateOf(r.text) }
+
+        fun cleanText(): String = text.trim().ifBlank { r.text }
+
+        fun saveText() {
+            val next = cleanText()
+            if (next == r.text) return
+            scope.launch {
+                c.store.reminders.update(r.copy(text = next))
+                editReminder = null
+            }
+        }
 
         /** День и время выбираются вручную: так можно вернуть прошедшее или отключённое напоминание. */
         fun chooseWhen() {
@@ -232,7 +244,11 @@ fun PlansScreen(c: AppContainer, segment: Int, onSegment: (Int) -> Unit) {
                                 pickError = "Это время уже прошло — выберите позже."
                             } else {
                                 scope.launch {
-                                    val updated = c.store.reminders.reactivate(r.id, at) ?: return@launch
+                                    var updated = c.store.reminders.reactivate(r.id, at) ?: return@launch
+                                    // Если текст поправили, но не нажали «Сохранить», перенос всё равно его сохранит.
+                                    if (cleanText() != updated.text) {
+                                        updated = c.store.reminders.update(updated.copy(text = cleanText()))
+                                    }
                                     c.reminderScheduler.schedule(updated)
                                     android.widget.Toast.makeText(
                                         context,
@@ -254,7 +270,10 @@ fun PlansScreen(c: AppContainer, segment: Int, onSegment: (Int) -> Unit) {
         }
 
         EditorSheet("Напоминание", onDismiss = { editReminder = null }) {
-            Text(r.text, style = MaterialTheme.typography.bodyLarge)
+            NovaField(text, { text = it }, "О чём напомнить", singleLine = false)
+            if (text.trim().isNotEmpty() && text.trim() != r.text) {
+                PrimaryButton("Сохранить текст", ::saveText, modifier = Modifier.fillMaxWidth())
+            }
             Text(
                 (if (r.active) "Сработает " else "Было ") + RuFormat.dateTime(if (r.active) r.triggerAt else (r.lastFiredAt ?: r.triggerAt), zone, c.time.now()) +
                     (r.recurrence?.let { ", ${it.describeRu()}" } ?: ""),
@@ -273,7 +292,7 @@ fun PlansScreen(c: AppContainer, segment: Int, onSegment: (Int) -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 SecondaryButton("Удалить", { askDelete = true }, danger = true)
                 if (r.active && r.recurrence == null) SecondaryButton("В календарь", {
-                    addToCalendar(c, context, r.text, r.triggerAt, allDay = false, scope = scope)
+                    addToCalendar(c, context, cleanText(), r.triggerAt, allDay = false, scope = scope)
                 })
                 Spacer(Modifier.weight(1f))
                 if (r.active) PrimaryButton("Отключить", {

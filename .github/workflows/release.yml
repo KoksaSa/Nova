@@ -118,6 +118,17 @@ jobs:
             unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib" || { echo "::error::$lib не попала в APK"; exit 1; }
           done
 
+      # Контрольная сумма самой сборки: в отличие от отпечатка ключа подписи она новая в каждом релизе.
+      # Именно её показывает приложение в «О приложении» и сверяет с опубликованной.
+      - name: Checksums
+        id: sums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum "nova-${{ steps.v.outputs.version }}-release.apk" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          echo "apk_sha256=$(cut -d' ' -f1 SHA256SUMS.txt)" >> "$GITHUB_OUTPUT"
+
       # Подпись проверяется до публикации: APK с debug-ключом или чужим сертификатом не должен попасть в релиз.
       - name: Verify signing certificate
         run: ./scripts/verify-signing.sh "$(ls app/build/outputs/apk/release/*.apk | head -1)"
@@ -138,7 +149,9 @@ jobs:
         with:
           tag_name: v${{ steps.v.outputs.version }}
           name: Нова ${{ steps.v.outputs.version }}
-          files: dist/nova-${{ steps.v.outputs.version }}-release.apk
+          files: |
+            dist/nova-${{ steps.v.outputs.version }}-release.apk
+            dist/SHA256SUMS.txt
           draft: false
           prerelease: ${{ inputs.prerelease == true || contains(steps.v.outputs.version, '-') }}
           make_latest: ${{ (inputs.prerelease == true || contains(steps.v.outputs.version, '-')) && 'false' || 'true' }}
@@ -146,8 +159,18 @@ jobs:
           body: |
             Сборка из коммита ${{ github.sha }}.
 
+            **Контрольные суммы SHA-256 (свои у каждого релиза):**
+
+            - `nova-${{ steps.v.outputs.version }}-release.apk` — `${{ steps.sums.outputs.apk_sha256 }}`
+            - установщик Windows и остальные файлы — в приложенном `SHA256SUMS.txt`
+
+            Эти суммы меняются в каждом релизе: приложение показывает их в «Настройки → О приложении →
+            Контрольная сумма сборки» и умеет сверить с этим релизом само.
+
             Отпечаток ключа подписи (SHA-256) — в [docs/SIGNING.md](https://github.com/${{ github.repository }}/blob/main/docs/SIGNING.md).
-            Сверьте его с тем, что показывает «Настройки → О приложении → Подпись приложения»: не совпало — это не официальная сборка.
+            Он один и тот же во всех релизах — так и должно быть: Android ставит обновление только поверх сборки,
+            подписанной тем же ключом. Сверьте его с тем, что показывает «Настройки → О приложении → Подпись приложения»:
+            не совпало — это не официальная сборка.
 
             Установка: скачайте APK ниже или дождитесь предложения обновиться в самом приложении
             («Настройки → О приложении → Проверить обновления»).
@@ -157,6 +180,10 @@ jobs:
 
             Компьютерная версия для Windows: установщик `nova-${{ steps.v.outputs.version }}-windows-x64.msi`
             в ассетах этого же релиза.
+
+            Если после установки в «Настройки → О программе» осталась прежняя версия — на компьютере
+            живёт старая копия Нова другой установки. Удалите её в «Программы и компоненты» и запустите
+            новую: записи и настройки сохраняются в папке данных.
 
   # Компьютерная версия: jpackage собирает MSI только на Windows, поэтому отдельная задача после APK.
   windows:
@@ -221,9 +248,50 @@ jobs:
           cp "$MSI" "dist/windows/nova-${{ steps.v.outputs.version }}-windows-x64.msi"
           ls -la dist/windows
 
-      # Релиз уже создан задачей apk: установщик просто дописывается в ассеты.
+      # Проверка «правильной версии»: в собранной программе должен быть тот же номер и коммит,
+      # иначе установщик уедет в релиз со старой копией внутри (так и выходило «2.13.0»).
+      - name: Verify installer carries the release version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ steps.v.outputs.version }}"
+          $jar = Get-ChildItem "desktop/build/compose/binaries/main/app/Nova/app/desktop-*.jar" | Select-Object -First 1
+          if (-not $jar) { throw "Не нашёл desktop-*.jar в образе программы" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($jar.FullName)
+          try {
+            $entry = $zip.GetEntry("ai/nova/desktop/version.properties")
+            if (-not $entry) { throw "В программе нет version.properties — «О программе» покажет чужую версию" }
+            $reader = New-Object System.IO.StreamReader($entry.Open())
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+          } finally { $zip.Dispose() }
+          Write-Host $text
+          $map = @{}
+          foreach ($line in ($text -split "`r?`n")) {
+            if ($line -match "^([a-z]+)=(.*)$") { $map[$matches[1]] = $matches[2].Trim() }
+          }
+          if ($map["version"] -ne $version) { throw "В установщике версия '$($map['version'])', а релиз $version" }
+          if ($map["commit"] -notmatch "^[0-9a-f]{7,}$") { throw "В установщике нет коммита сборки: '$($map['commit'])'" }
+          Write-Host "Версия и коммит совпадают с релизом"
+
+      # Установщик попадает в общий SHA256SUMS.txt: приложение на Windows сверяет сумму перед установкой.
+      - name: Checksums for installer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist/windows
+          sha256sum "nova-${{ steps.v.outputs.version }}-windows-x64.msi" > msi.sha256
+          cd ../..
+          mkdir -p dist/sums
+          gh release download "v${{ steps.v.outputs.version }}" --pattern SHA256SUMS.txt --dir dist/sums --clobber || true
+          cat "dist/sums/SHA256SUMS.txt" dist/windows/msi.sha256 > "dist/windows/SHA256SUMS.txt" 2>/dev/null || cp dist/windows/msi.sha256 dist/windows/SHA256SUMS.txt
+          cat dist/windows/SHA256SUMS.txt
+
+      # Релиз уже создан задачей apk: установщик и общий список сумм дописываются в ассеты.
       - name: Attach installer to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
-        run: gh release upload "v${{ steps.v.outputs.version }}" dist/windows/*.msi --clobber
+        run: gh release upload "v${{ steps.v.outputs.version }}" dist/windows/*.msi dist/windows/SHA256SUMS.txt --clobber

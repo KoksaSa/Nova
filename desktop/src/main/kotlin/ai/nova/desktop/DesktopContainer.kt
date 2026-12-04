@@ -83,6 +83,9 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
     /** Факты из открытых источников для ответов на любые вопросы: без ключей и настроек. */
     val research = ai.nova.core.skills.ResearchService(http)
 
+    /** То же интернет-исследование, что и на телефоне: несколько источников и ссылки под ответом. */
+    val webResearch = ai.nova.core.web.ResearchManager(http)
+
     /**
      * Локальная модель на компьютере: llama.cpp и GGUF-файл в папке данных.
      * Сервер поднимается только когда модель включена в настройках.
@@ -171,6 +174,7 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         onPersona = { p -> settings.update { it.copy(persona = p.wire) } },
         localChat = llm.chat,
         research = research,
+        web = webResearch,
         expensesBetween = { a, b -> store.expenses.between(a, b) },
         agent = agentCore,
         cooking = store.cooking,
@@ -178,6 +182,21 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
             store.expenses.between(d, d).filter { it.category != ai.nova.core.nlp.ExpenseCategories.INCOME }.takeIf { it.isNotEmpty() }
                 ?.let { l -> "Потрачено: " + l.groupBy { it.currency }.entries.joinToString(", ") { (c, x) -> ai.nova.core.nlp.Money.format(x.sumOf { it.amountMinor }, c) } + "." }
         },
+        // «Отправь всё на компьютер» на самом компьютере — это отправка на телефон и планшет.
+        syncDevices = {
+            if (auth.userId == null) {
+                ai.nova.core.assistant.SyncCommands.Result.NoAccount
+            } else {
+                try {
+                    ai.nova.core.assistant.SyncCommands.Result.Done(deviceSync.sync())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ai.nova.core.assistant.SyncCommands.Result.Failed(e.message ?: "нет связи")
+                }
+            }
+        },
+        syncTarget = ai.nova.core.assistant.SyncCommands.Target.DEVICES,
     )
 
 
@@ -211,6 +230,7 @@ class DesktopContainer(val dataDir: File = defaultDataDir()) {
         AssistantSettings(
             assistantName = it.assistantName, useAI = aiReady, dialogMode = it.dialogMode,
             userName = it.userName.ifBlank { null }, city = it.city.ifBlank { null }, persona = Persona.of(it.persona),
+            webMode = ai.nova.core.web.WebMode.of(it.webMode),
         )
     }
 

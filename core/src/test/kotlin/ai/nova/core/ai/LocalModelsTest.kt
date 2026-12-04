@@ -116,9 +116,10 @@ class LocalModelsTest {
         assertEquals("Q4_K_M", LocalModels.pick(files)?.quant)
     }
 
-    @Test fun pickFallsBackToSmallest() {
+    @Test fun pickReturnsNullWhenNothingFits() {
         val files = LocalModels.parseRepoFiles("Qwen/Qwen3.5-4B-Instruct", repo)
-        assertEquals("Q4_0", LocalModels.pick(files, maxBytes = 1)?.quant)
+        // Ни один файл не влезает в память телефона — предлагать его к скачиванию нельзя.
+        assertNull(LocalModels.pick(files, maxBytes = 1))
     }
 
     @Test fun pickNullWhenNothing() {

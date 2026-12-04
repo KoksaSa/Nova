@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -146,6 +147,10 @@ class OfflineLlm(
         set(v) { prefs.edit().putBoolean(KEY_ENABLED, v).apply(); if (!v) scope.launch { unload() } }
 
     override val available: Boolean get() = enabled && _state.value == State.Ready
+
+    /** Последняя причина, по которой модель не смогла ответить: её показываем вместо «не ответила». */
+    @Volatile
+    override var problem: String? = null
 
     /** Размер активной модели — для экрана настроек. */
     val sizeBytes: Long get() = model.size
@@ -384,8 +389,8 @@ class OfflineLlm(
         onChunk: ((String) -> Unit)?,
     ): String? {
         if (!available || LlamaNative.unsupportedReason != null) return null
-        // Второй телефон в фоне съел память — не рискуем закрытием приложения.
-        if (handle == 0L && !memoryOk()) { Logger.w(TAG, "мало памяти — отвечаю без модели"); return null }
+        // Другое приложение съело память — не рискуем закрытием нашего процесса.
+        if (handle == 0L) memoryProblem()?.let { Logger.w(TAG, "отвечаю без модели: $it"); problem = it; return null }
         cancelled = false
         answered = true
         return lock.withLock {
@@ -395,9 +400,14 @@ class OfflineLlm(
                 // Недавний разговор, но не длиннее контекста (2048 токенов): старые реплики отбрасываем,
                 // а последний вопрос пользователя берём всегда (при необходимости — укороченным).
                 val msgs = ArrayList<String>()
-                msgs += "system"; msgs += clean(system).take(1500)
+                // Промпт с материалами длиннее характера: обрезать его нельзя, иначе модель отвечает
+                // по памяти и повторяет свой прошлый ответ. Режем только разговорную часть.
+                msgs += "system"; msgs += clean(system, SYSTEM_CHARS)
                 val last = history.lastOrNull()
-                var budget = HISTORY_CHARS - (last?.content?.length ?: 0).coerceAtMost(LAST_CHARS)
+                // Длинный системный промпт (материалы поиска) уже занял контекст: историю тогда
+                // оставляем символической, иначе ответ некуда генерировать.
+                val room = if (system.length > 2000) SHORT_HISTORY_CHARS else HISTORY_CHARS
+                var budget = room - (last?.content?.length ?: 0).coerceAtMost(LAST_CHARS)
                 val earlier = history.dropLast(1).takeLast(8).reversed().takeWhile { m -> budget -= m.content.length; budget > 0 }.reversed()
                 for (m in earlier + listOfNotNull(last)) {
                     msgs += if (m.role == ChatMessage.Role.ASSISTANT) "assistant" else "user"
@@ -406,19 +416,38 @@ class OfflineLlm(
                 // Отмена (пользователь ушёл, сработал общий таймаут) должна останавливать генерацию:
                 // иначе модель держит память и очередь следующих вопросов.
                 val job = kotlinx.coroutines.currentCoroutineContext()
+                // Когда модель выдала очередной кусок: по этому времени видно, пишет она или встала.
+                // Пока модель читает длинный промпт (материалы, история), токенов ещё нет: на телефоне
+                // это десять–двадцать секунд. Поэтому тишину до первого токена считаем отдельно.
+                val lastTokenAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+                var firstToken = false
                 val listener = LlamaNative.TokenListener { piece ->
                     val go = !cancelled && job[kotlinx.coroutines.Job]?.isActive != false
+                    if (go) {
+                        firstToken = true
+                        lastTokenAt.set(System.currentTimeMillis())
+                    }
                     // Куски уходят в озвучку сразу: она начинает говорить, пока модель пишет дальше.
                     if (go) runCatching { onChunk?.invoke(piece) }
                     go
                 }
-                // Модель может «задуматься» надолго: по истечении времени останавливаем её, чтобы
-                // разговор не замирал и следующая фраза не ждала бесконечно.
+                // Останавливаем модель, только если она встала (нет новых токенов) или ответ идёт
+                // неприлично долго. Раньше был общий предел в 40 секунд — длинный ответ обрывался
+                // на середине мысли, хотя модель продолжала писать.
+                val startedAt = System.currentTimeMillis()
                 val watchdog = scope.launch {
-                    delay(REPLY_TIMEOUT_MS)
-                    Logger.w(TAG, "Ответ не уложился в ${REPLY_TIMEOUT_MS / 1000} с — останавливаю модель")
-                    cancelled = true
-                    synchronized(nativeLock) { LlamaNative.stop(h) }
+                    while (isActive) {
+                        delay(1000)
+                        val silent = System.currentTimeMillis() - lastTokenAt.get()
+                        val total = System.currentTimeMillis() - startedAt
+                        val limit = if (firstToken) STALL_TIMEOUT_MS else PROMPT_TIMEOUT_MS
+                        if (silent >= limit || total >= MAX_REPLY_MS) {
+                            Logger.w(TAG, "останавливаю модель: тишина ${silent / 1000} с, всего ${total / 1000} с")
+                            cancelled = true
+                            synchronized(nativeLock) { LlamaNative.stop(h) }
+                            break
+                        }
+                    }
                 }
                 val out = try {
                     runCatching { LlamaNative.generate(h, msgs.toTypedArray(), maxTokens, 0.6f, listener) }
@@ -457,24 +486,42 @@ class OfflineLlm(
     }
 
     /**
-     * Модель ~1 ГБ плюс контекст: если свободной памяти мало, телефон может «убить» приложение
-     * (OOM-killer) — тогда лучше ответить без модели, чем закрыться.
+     * Модель плюс контекст: если памяти мало, телефон может «убить» приложение (OOM-killer) — тогда
+     * лучше ответить без модели, чем закрыться. Проверено на телефоне: модель на 2,5 ГБ при 3,4 ГБ
+     * свободных поднимала RSS до 3,25 ГБ, и lmkd убивал процесс вместе с историей разговора.
+     * Отсюда два условия: запас на контекст и правило «модель не больше четверти памяти телефона» —
+     * Android должен с ней ещё жить, а не выживать.
+     * @return null, если памяти хватает; иначе — что не так.
      */
-    private fun memoryOk(): Boolean = runCatching {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return@runCatching true
+    private fun memoryProblem(): String? = runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return@runCatching null
         val info = android.app.ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
-        // Нужен сам файл модели плюс запас на контекст и работу приложения.
-        info.availMem >= model.size + MEMORY_RESERVE
-    }.getOrDefault(true)
+        when {
+            info.totalMem < model.size * 4 ->
+                "модель $modelLabel слишком большая для этого телефона — в настройках нажмите «Обновить», Нова скачает подходящую"
+            info.availMem < model.size + MEMORY_RESERVE ->
+                "мало свободной памяти под модель $modelLabel — закройте другие приложения и спросите ещё раз"
+            else -> null
+        }
+    }.getOrNull()
 
     private fun ensureLoaded(): Long? {
         if (handle != 0L) return handle
-        if (!memoryOk()) { Logger.w(TAG, "мало свободной памяти для офлайн-модели"); return null }
+        memoryProblem()?.let {
+            Logger.w(TAG, "не запускаю офлайн-модель: $it")
+            problem = it
+            return null
+        }
         val threads = Runtime.getRuntime().availableProcessors().let { (it - 2).coerceIn(2, 6) }
         val h = runCatching { LlamaNative.load(file.absolutePath, CONTEXT, threads) }.getOrDefault(0L)
-        if (h == 0L) { Logger.w(TAG, "Модель не загрузилась"); return null }
+        if (h == 0L) {
+            Logger.w(TAG, "Модель не загрузилась")
+            problem = "файл модели не загрузился"
+            return null
+        }
         handle = h
+        problem = null
         return h
     }
 
@@ -490,8 +537,9 @@ class OfflineLlm(
 
     /** Эмодзи и прочие символы вне BMP модели не нужны, а в JNI передаются неудобно. */
     // «<|im_start|>» в тексте (сообщение, страница) не должно стать служебной меткой модели.
-    private fun clean(s: String) = buildString { s.forEach { ch -> if (!Character.isSurrogate(ch)) append(ch) } }
-        .replace("<|", "< |").replace("|>", "| >").take(2000)
+    private fun clean(s: String, max: Int = 2000): String =
+        buildString { s.forEach { ch -> if (!Character.isSurrogate(ch)) append(ch) } }
+            .replace("<|", "< |").replace("|>", "| >").take(max)
 
     companion object {
         private const val TAG = "OfflineLlm"
@@ -502,18 +550,30 @@ class OfflineLlm(
         private const val FALLBACK_URL = "https://huggingface.co/unsloth/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf"
         private const val SHA256 = "8270790f3ab69fdfe860b7b64008d9a19986d8df7e407bb018184caa08798ebd"
         const val SIZE = 806_058_272L
-        private const val CONTEXT = 2048
-        /** Сколько ждём ответ: на телефоне это секунды, но «задумавшуюся» модель пора останавливать. */
-        private const val REPLY_TIMEOUT_MS = 40_000L
+        private const val CONTEXT = 3072
+        /** Модель встала — новых токенов нет столько времени: значит, она не ответит. */
+        private const val STALL_TIMEOUT_MS = 15_000L
+        /** Сколько ждём первый токен: чтение промпта с материалами длиннее, чем генерация. */
+        private const val PROMPT_TIMEOUT_MS = 45_000L
+        /** Общий предел на один ответ: страховка от бесконечной генерации, а не от длины ответа. */
+        private const val MAX_REPLY_MS = 90_000L
         /** Загружаем модель заранее, но не в первую секунду запуска: пусть сначала отрисуется экран. */
         private const val WARMUP_DELAY_MS = 1_500L
         /** Столько модель держим в памяти после ответа: следующий вопрос ждать не будет. */
         private const val IDLE_UNLOAD_MS = 10 * 60_000L
-        /** Запас памяти сверх файла модели: контекст, граф вычислений, само приложение. */
-        private const val MEMORY_RESERVE = 900_000_000L
+        /** Запас на контекст, KV-кэш и работу приложения поверх файла модели. */
+        // Запас сверх файла модели: контекст и служебные буферы. Замер на телефоне: модель 2,5 ГБ
+        // поднимала RSS до 3,25 ГБ, то есть накладные расходы — около 0,7 ГБ. Прежний запас 1,2 ГБ
+        // отказывал в запуске, когда свободной памяти было 1,8–2 ГБ, — отсюда было «мало памяти»
+        // на телефоне, где модель прекрасно работает.
+        private const val MEMORY_RESERVE = 700_000_000L
         /** Русский текст — примерно 2–3 символа на токен: так промпт и ответ помещаются в контекст. */
         private const val HISTORY_CHARS = 2400
         private const val LAST_CHARS = 1200
+        /** Сколько символов занимает системный промпт: знания и материалы в него не влезают короче. */
+        private const val SYSTEM_CHARS = 3200
+        /** История рядом с материалами: только чтобы модель знала, о чём был вопрос. */
+        private const val SHORT_HISTORY_CHARS = 300
         private const val KEY_VERIFIED = "verified"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_FILE = "file"

@@ -63,6 +63,9 @@ class AppContainer(private val context: Context) {
     /** Факты из открытых источников для ответов на любые вопросы: без ключей и настроек. */
     val research: ai.nova.core.skills.ResearchService by lazy { ai.nova.core.skills.ResearchService(http) }
 
+    /** Интернет-исследование: несколько запросов, независимые страницы и ссылки под ответом. */
+    val webResearch: ai.nova.core.web.ResearchManager by lazy { ai.nova.core.web.ResearchManager(http) }
+
     /** Клиент создаётся при первом запросе: его загрузка на старте съедала секунды и приводила к ANR. */
     val http: HttpClient by lazy {
         HttpClient(Android) {
@@ -429,12 +432,33 @@ class AppContainer(private val context: Context) {
         onExecuted = { actions, reply -> journal.log(actions, reply) },
         localChat = offlineLlm,
         research = research,
+        web = webResearch,
         habits = health,
         daySpend = ::daySpend,
         onPersona = { p -> appScope.launch { settings.setPersona(p.wire) } },
         expensesBetween = { a, b -> store.expenses.between(a, b) },
         agent = agentCore,
         cooking = store.cooking,
+        // «Отправь всё на компьютер», «синхронизируйся»: обмен с привязанными устройствами
+        // запускается сразу и никогда не уходит модели — иначе фраза получала «мало памяти».
+        syncDevices = {
+            if (auth.userId == null) {
+                ai.nova.core.assistant.SyncCommands.Result.NoAccount
+            } else {
+                try {
+                    deviceSync.sync().let { report ->
+                        ai.nova.core.assistant.SyncCommands.Result.Done(report).also {
+                            // Напоминания и календарь могли измениться на компьютере.
+                            if (report.ok && report.pulled > 0) appScope.launch { rescheduleReminders() }
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ai.nova.core.assistant.SyncCommands.Result.Failed(e.message ?: "нет связи")
+                }
+            }
+        },
     ) }
 
     /** Ядро агента: реестр навыков, инструменты и постоянный контекст задач. */
@@ -510,6 +534,7 @@ class AppContainer(private val context: Context) {
             newsScope = ai.nova.core.skills.NewsScope.of(it.newsScope),
             newsCity = it.newsCity.takeIf { c -> c.isNotBlank() } ?: it.city.takeIf { c -> c.isNotBlank() },
             newsTopics = ai.nova.core.skills.NewsQuery.topicsOf(it.newsTopics),
+            webMode = ai.nova.core.web.WebMode.of(it.webMode),
         )
     }
 

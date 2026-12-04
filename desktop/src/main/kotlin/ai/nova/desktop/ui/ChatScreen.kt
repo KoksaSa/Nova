@@ -9,6 +9,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.border
@@ -19,6 +20,9 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -219,14 +223,26 @@ private fun MessageRow(m: ConversationMessage) {
             } else {
                 RoundedCornerShape(NovaRadius.bubble, NovaRadius.bubble, NovaRadius.bubble, 6.dp)
             }
+            // Ссылки на источники хранятся в тексте сообщения теми же строками, что и на телефоне:
+            // показываем их отдельными нажимаемыми строками, а из пузыря убираем.
+            val references = remember(m.content) { ai.nova.core.web.CitationManager.parse(m.content) }
+            val body = remember(m.content, references) {
+                if (references.isEmpty()) m.content else ai.nova.core.web.CitationManager.strip(m.content)
+            }
             Box(
                 Modifier.clip(shape)
                     .background(if (mine) p.userBubble else p.surface)
                     .then(if (mine) Modifier else Modifier.border(1.dp, p.outline, shape))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
-                SelectionContainer { Text(m.content, style = MaterialTheme.typography.bodyLarge.copy(color = if (mine) p.onUserBubble else p.text)) }
+                SelectionContainer {
+                    Text(
+                        remember(body) { markdownAnnotated(body) },
+                        style = MaterialTheme.typography.bodyLarge.copy(color = if (mine) p.onUserBubble else p.text),
+                    )
+                }
             }
+            if (references.isNotEmpty()) SourcesList(references)
             Row(Modifier.height(24.dp).padding(top = 4.dp, start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(time, style = MaterialTheme.typography.labelSmall)
                 if (hovered || copied) Text(
@@ -242,22 +258,59 @@ private fun MessageRow(m: ConversationMessage) {
     }
 }
 
+/** Источники под ответом: название и сайт нажимаются и открываются в браузере. */
+@Composable
+private fun SourcesList(references: List<ai.nova.core.web.WebSource>) {
+    val p = palette
+    Column(Modifier.padding(top = 6.dp, start = 6.dp).widthIn(max = 620.dp)) {
+        Text(ai.nova.core.web.CitationManager.HEADER, style = MaterialTheme.typography.labelMedium.copy(color = p.muted))
+        references.forEachIndexed { i, ref ->
+            val ok = remember(ref.url) { runCatching { java.awt.Desktop.isDesktopSupported() }.getOrDefault(false) }
+            Text(
+                "${i + 1}. ${ref.title} — ${ref.site}",
+                style = MaterialTheme.typography.labelMedium.copy(color = p.accent),
+                modifier = Modifier.padding(top = 2.dp).clip(RoundedCornerShape(4.dp)).clickable(enabled = ok) {
+                    runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(ref.url)) }
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Нова готовит ответ — и это слышно: в пузыре бежит звуковая волна, как эквалайзер речи.
+ * Три мигающие точки читались как «печатает», хотя Нова говорит голосом (как и в версии для телефона).
+ */
 @Composable
 private fun Typing() {
     val p = palette
     val t = rememberInfiniteTransition()
+    val phase by t.animateFloat(0f, 1f, infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart))
     Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Orb(30.dp, mode = OrbMode.THINKING)
         Spacer(Modifier.width(12.dp))
         Row(
             Modifier.clip(RoundedCornerShape(NovaRadius.bubble, NovaRadius.bubble, NovaRadius.bubble, 6.dp)).background(p.surface)
                 .border(1.dp, p.outline, RoundedCornerShape(NovaRadius.bubble, NovaRadius.bubble, NovaRadius.bubble, 6.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            repeat(3) { i ->
-                val a by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(600, delayMillis = i * 150, easing = LinearEasing), RepeatMode.Reverse))
-                Box(Modifier.size(7.dp).alpha(a).clip(CircleShape).background(p.muted))
+            Canvas(Modifier.size(width = 24.dp, height = 16.dp)) {
+                val w = 3.dp.toPx()
+                val gap = 3.dp.toPx()
+                val mid = size.height / 2f
+                repeat(5) { i ->
+                    val level = kotlin.math.abs(kotlin.math.sin((phase + i * 0.13f) * 2f * kotlin.math.PI.toFloat()))
+                    val bar = size.height * (0.22f + 0.78f * level * level)
+                    drawRoundRect(
+                        color = p.muted,
+                        topLeft = Offset(i * (w + gap), mid - bar / 2f),
+                        size = Size(w, bar),
+                        cornerRadius = CornerRadius(w / 2f, w / 2f),
+                    )
+                }
             }
+            Text("говорит…", style = MaterialTheme.typography.bodySmall, color = p.muted)
         }
     }
 }

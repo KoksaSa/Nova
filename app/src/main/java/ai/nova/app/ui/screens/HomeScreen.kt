@@ -3,10 +3,6 @@ package ai.nova.app.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -90,9 +86,12 @@ import ai.nova.app.ui.components.BackupNudgeCard
 import ai.nova.app.ui.components.CrashCard
 import ai.nova.app.ui.components.LinkText
 import ai.nova.app.ui.components.MarkdownText
+import ai.nova.app.ui.components.MemoryBadge
 import ai.nova.app.ui.components.PrimaryButton
 import ai.nova.app.ui.components.SecondaryButton
 import ai.nova.app.ui.components.SetupCard
+import ai.nova.app.ui.components.SpeakingWave
+import ai.nova.app.ui.components.ThinkingPulse
 import ai.nova.app.ui.components.UpdateCard
 import ai.nova.app.ui.components.bodySecondaryStyle
 import ai.nova.app.ui.components.captionStyle
@@ -190,14 +189,14 @@ private fun voiceUi(voice: VoiceState, name: String): VoiceUi {
             else -> "Слушаю"
         }
         is VoiceState.Thinking -> "Думаю"
-        is VoiceState.Speaking -> "Отвечаю"
+        is VoiceState.Speaking -> "Говорит"
         is VoiceState.Error -> "Не получилось"
     }
     val status = when (voice) {
         VoiceState.Idle -> "Нажмите на сферу или скажите «$name»"
         is VoiceState.Listening -> voice.hint ?: if (voice.followUp) "Слушаю дальше…" else "Слушаю…"
         is VoiceState.Thinking -> "Думаю…"
-        is VoiceState.Speaking -> "Отвечаю… Скажите «стоп», чтобы прервать"
+        is VoiceState.Speaking -> "Говорю — скажите «стоп», чтобы прервать"
         is VoiceState.Error -> voice.message
     }
     val heard = when (voice) {
@@ -321,6 +320,8 @@ private fun HomeHeader(
             !useAI -> Icons.Outlined.PhoneAndroid to "На устройстве"
             else -> Icons.Outlined.AutoAwesome to aiLabel
         }
+        // Нагрузка на память — рядом с режимом работы: видно, почему офлайн-модель отказалась отвечать.
+        MemoryBadge(Modifier.padding(end = 6.dp))
         ModeChip(label, icon, onMode)
         IconButton(onClick = onHistory) {
             Icon(Icons.Outlined.History, contentDescription = "История запросов", tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -569,6 +570,7 @@ private fun HomeInputBar(onSend: (String) -> Unit) {
 fun ChatScreen(vm: HomeViewModel, onMic: () -> Unit, onBack: () -> Unit, keyboard: Boolean, onOpenRecord: (ai.nova.core.model.RecordType) -> Unit = {}) {
     val voice by vm.voice.collectAsStateWithLifecycle()
     val reply by vm.lastReply.collectAsStateWithLifecycle()
+    val draft by vm.draft.collectAsStateWithLifecycle()
     val history by vm.fullHistory.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val ui = voiceUi(voice, settings.assistantName)
@@ -584,6 +586,15 @@ fun ChatScreen(vm: HomeViewModel, onMic: () -> Unit, onBack: () -> Unit, keyboar
     LaunchedEffect(listState) {
         snapshotFlow { listState.layoutInfo.totalItemsCount to listState.layoutInfo.viewportSize.height }
             .collectLatest { (count, _) -> if (count > 0) listState.scrollToItem(count - 1) }
+    }
+    // Ответ печатается на глазах: держим низ списка, пока человек сам не отлистал вверх.
+    LaunchedEffect(draft) {
+        if (draft.isBlank()) return@LaunchedEffect
+        val info = listState.layoutInfo
+        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: return@LaunchedEffect
+        if (lastVisible >= info.totalItemsCount - 1 && info.totalItemsCount > 0) {
+            listState.scrollToItem(info.totalItemsCount - 1)
+        }
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -602,11 +613,22 @@ fun ChatScreen(vm: HomeViewModel, onMic: () -> Unit, onBack: () -> Unit, keyboar
                 items(messages, key = { it.id }) { m ->
                     val z = m.createdAt.atZone(zone)
                     val time = remember(m.id) { "%02d:%02d".format(z.hour, z.minute) }
-                    MessageBubble(m.content, m.role == MessageRole.USER, time, fresh = m.id == lastId)
+                    // Волна — только под тем ответом, который Нова произносит прямо сейчас.
+                    val reading = ui.stage == VoiceStage.ANSWERING && m.id == lastId && m.role != MessageRole.USER
+                    MessageBubble(m.content, m.role == MessageRole.USER, time, fresh = m.id == lastId, reading = reading)
                 }
             }
-            if (ui.stage == VoiceStage.PROCESSING) {
-                item(key = "typing") { TypingBubble() }
+            // Готовый ответ уже в истории — живой пузырь убираем сразу, иначе текст виден дважды
+            // и копия пропадает только через мгновение, когда очистится черновик.
+            val answered = history.lastOrNull()?.role == MessageRole.ASSISTANT
+            // Пока модель молчит — точки: ответ ещё ищется и готовится.
+            if (ui.stage == VoiceStage.PROCESSING && draft.isBlank() && !answered) {
+                item(key = "thinking") { ThinkingBubble() }
+            }
+            if (!answered && draft.isNotBlank() &&
+                (ui.stage == VoiceStage.PROCESSING || ui.stage == VoiceStage.ANSWERING)
+            ) {
+                item(key = "live-answer") { LiveAnswerBubble(draft, reading = ui.stage == VoiceStage.ANSWERING) }
             }
             reply?.let { r ->
                 val created = r.outcomes.mapNotNull { it.record }.firstOrNull()
@@ -652,17 +674,31 @@ private fun ChatHeader(name: String, ui: VoiceUi, onBack: () -> Unit) {
             VoiceStage.IDLE -> successColor()
         }
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            // Индикатор говорит сам за себя: вращение — ищет ответ, волна — читает вслух.
+            when (ui.stage) {
+                VoiceStage.PROCESSING -> ThinkingPulse(color = amberColor(), size = 14.dp)
+                VoiceStage.ANSWERING -> SpeakingWave(color = amberColor(), bars = 4, height = 12.dp)
+                else -> Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            }
         }
         Column(Modifier.weight(1f).padding(start = NovaSpace.m)) {
             Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                if (ui.stage == VoiceStage.IDLE) "На связи" else ui.title,
-                style = captionStyle(),
-                color = if (ui.stage == VoiceStage.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            // Слова «Думаю» и «Говорю» не пишем: процесс и так виден по индикатору слева.
+            val note = when (ui.stage) {
+                VoiceStage.IDLE -> "На связи"
+                VoiceStage.LISTENING, VoiceStage.RECOGNISING -> ui.title
+                VoiceStage.ERROR -> ui.title
+                VoiceStage.PROCESSING, VoiceStage.ANSWERING -> ""
+            }
+            if (note.isNotBlank()) {
+                Text(
+                    note,
+                    style = captionStyle(),
+                    color = if (ui.stage == VoiceStage.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -862,7 +898,7 @@ private fun DayHeader(day: java.time.LocalDate) {
  * Ответ Новы разбирается как Markdown, поэтому списки и ссылки приходят читаемыми.
  */
 @Composable
-private fun MessageBubble(text: String, mine: Boolean, time: String?, fresh: Boolean = false) {
+private fun MessageBubble(text: String, mine: Boolean, time: String?, fresh: Boolean = false, reading: Boolean = false) {
     // Появление — только прозрачностью и сдвигом: AnimatedVisibility начинает элемент с нулевой высоты,
     // и LazyColumn теряет высоту всего разговора — список не прокручивается к последнему сообщению.
     val appear = remember { Animatable(if (fresh) 0f else 1f) }
@@ -899,6 +935,14 @@ private fun MessageBubble(text: String, mine: Boolean, time: String?, fresh: Boo
             }
             time?.let {
                 Text(it, style = captionStyle(), modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+            }
+            // Говорит вслух: волна под ответом — единственный признак, слова «говорю» не нужны.
+            if (reading) {
+                SpeakingWave(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    height = 12.dp,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                )
             }
         }
     }
@@ -951,10 +995,42 @@ private fun ProductCards(products: List<ai.nova.core.shopping.ShoppingProduct>) 
     }
 }
 
-/** Ответ готовится: три точки вместо пустого места. */
+/**
+ * Ответ печатается на глазах, как набранный: текст растёт в пузыре, а волна рядом означает,
+ * что Нова его уже читает вслух. Так видно и работу, и речь — без слов «думаю» и «говорю».
+ */
 @Composable
-private fun TypingBubble() {
-    val transition = rememberInfiniteTransition(label = "typing")
+private fun LiveAnswerBubble(text: String, reading: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = NovaSpace.screen, vertical = NovaSpace.xs),
+        horizontalArrangement = Arrangement.Start,
+    ) {
+        Column(horizontalAlignment = Alignment.Start) {
+            MarkdownText(
+                text,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.widthIn(max = 320.dp)
+                    .clip(RoundedCornerShape(NovaRadius.bubble, NovaRadius.bubble, NovaRadius.bubble, 6.dp))
+                    .background(groupColor())
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+            if (reading) {
+                SpeakingWave(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    height = 12.dp,
+                    modifier = Modifier.padding(start = 14.dp, top = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Нова думает: ответ ещё считается, текста нет — в пузыре идут круги, без слов.
+ * Волна здесь врала: она означала «говорит», хотя человек слышал тишину.
+ */
+@Composable
+private fun ThinkingBubble() {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = NovaSpace.screen, vertical = NovaSpace.xs),
         horizontalArrangement = Arrangement.Start,
@@ -963,18 +1039,10 @@ private fun TypingBubble() {
             Modifier.clip(RoundedCornerShape(NovaRadius.bubble, NovaRadius.bubble, NovaRadius.bubble, 6.dp))
                 .background(groupColor())
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            repeat(3) { i ->
-                val alpha by transition.animateFloat(
-                    initialValue = 0.25f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(tween(560, delayMillis = i * 140), RepeatMode.Reverse),
-                    label = "dot-$i",
-                )
-                Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)))
-            }
+            ThinkingPulse(color = MaterialTheme.colorScheme.onSurfaceVariant, size = 16.dp)
         }
     }
 }

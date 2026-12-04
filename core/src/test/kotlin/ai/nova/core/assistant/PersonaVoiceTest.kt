@@ -48,18 +48,19 @@ class PersonaVoiceTest {
                 assertFalse(text.contains("…"), "$phrase → $text")
                 assertFalse(text.contains("пожалуйста", ignoreCase = true), "$phrase → $text")
             }
-        // Подсказка с примерами команд не должна ломаться: многоточие в цитате — часть примера.
+        // Непонятная фраза без модели — не список примеров команд, а короткое объяснение, чего не хватает.
         val hint = business.engine.handle("абракадабра фывапролд").text
-        assertTrue(hint.contains("«добавь задачу…»"), hint)
+        assertTrue(hint.contains("Модель не включена"), hint)
+        assertTrue(hint.contains("настройк"), hint)
     }
 
     @Test fun errorsAreInCharacter() = runTest {
         val caring = env(Persona.CARING).engine.handle("абракадабра фывапролд").text
         val business = env(Persona.BUSINESS).engine.handle("абракадабра фывапролд").text
         val playful = env(Persona.PLAYFUL).engine.handle("абракадабра фывапролд").text
-        assertTrue(caring.startsWith("Извините, не расслышала"), caring)
-        assertTrue(business.startsWith("Не поняла"), business)
-        assertTrue(playful.startsWith("Ой, не разобрала"), playful)
+        assertTrue(caring.startsWith("Извините"), caring)
+        assertTrue(business.startsWith("Модель не включена"), business)
+        assertTrue(playful.startsWith("Ой"), playful)
         // Отказ устройства тоже в своём тоне.
         assertEquals("Так не умею.", env(Persona.BUSINESS).engine.handle("включи фонарик").text)
         assertTrue(env(Persona.CARING).engine.handle("включи фонарик").text.startsWith("Извините"))

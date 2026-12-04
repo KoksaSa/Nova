@@ -75,6 +75,7 @@ import ai.nova.core.ai.AIProviderType
 import ai.nova.core.assistant.Persona
 import ai.nova.core.backup.BackupCodec
 import ai.nova.core.model.Routine
+import ai.nova.desktop.AppVersion
 import ai.nova.desktop.Autostart
 import ai.nova.desktop.DesktopContainer
 import ai.nova.desktop.DesktopSettings
@@ -88,6 +89,7 @@ import ai.nova.desktop.voice.SpeechOutput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.system.exitProcess
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
@@ -241,7 +243,30 @@ private fun VoiceSection(c: DesktopContainer, s: DesktopSettings.Values) {
         Panel {
             ToggleRow("Отвечать голосом", "${s.assistantName} произносит ответы на голосовые вопросы", s.voiceReplies) { v -> c.settings.update { it.copy(voiceReplies = v) } }
             ToggleRow("Диалоговый режим", "Если ${s.assistantName} спросила — сразу слушаю ответ, нажимать не нужно", s.dialogMode) { v -> c.settings.update { it.copy(dialogMode = v) } }
+            ToggleRow(
+                "Ждать имя «${s.assistantName}»",
+                "Микрофон слушает в фоне: скажите «${s.assistantName}, …» и говорите дальше, не нажимая кнопок",
+                s.wakeWord,
+            ) { v ->
+                c.settings.update { it.copy(wakeWord = v) }
+                if (v) c.voice.startWakeWord() else c.voice.stopWakeWord()
+            }
+            ToggleRow(
+                "Значок на рабочем столе",
+                "Прозрачный кружок поверх окон: нажали — говорите, двойной щелчок открывает ${s.assistantName}",
+                s.widgetOn,
+            ) { v -> c.settings.update { it.copy(widgetOn = v) } }
             Hint("Микрофон — кнопка в чате или Ctrl+Пробел с любой вкладки. Речь распознаётся прямо на компьютере, без интернета.")
+        }
+        Panel {
+            SectionLabel("Ответы и интернет")
+            val mode = ai.nova.core.web.WebMode.of(s.webMode)
+            FlowChips(
+                options = ai.nova.core.web.WebMode.entries.map { it to it.title },
+                selected = mode,
+                onSelect = { picked -> c.settings.update { it.copy(webMode = picked.id) } },
+            )
+            Hint(mode.hint + " По умолчанию ${s.assistantName} отвечает своими знаниями и идёт в интернет только тогда, когда их не хватает.")
         }
         Panel {
             SectionLabel("Устройства")
@@ -614,20 +639,53 @@ private fun AboutSection(c: DesktopContainer, s: DesktopSettings.Values) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Panel {
             SectionLabel("Обновления")
-            Text("${s.assistantName} для Windows · версия ${c.updates.current}", style = MaterialTheme.typography.bodyMedium)
+            Text("${s.assistantName} для Windows · версия ${AppVersion.full}", style = MaterialTheme.typography.bodyMedium)
+            // Старая копия Nova (другая установка) живёт отдельно и продолжает предлагать обновление:
+            // путь к программе сразу показывает, что запущено на самом деле.
+            if (AppVersion.path.isNotBlank()) {
+                Text("Программа: ${AppVersion.path}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 2.dp))
+            }
             Text(
                 when (val u = update) {
                     UpdateChecker.State.Idle -> "Проверяю обновления раз в день при запуске."
                     UpdateChecker.State.Checking -> "Проверяю…"
                     UpdateChecker.State.UpToDate -> "Установлена последняя версия."
-                    is UpdateChecker.State.Available -> "Вышла версия ${u.version}. Установщик ставится поверх — записи и настройки сохранятся."
+                    is UpdateChecker.State.Available -> "Вышла версия ${u.version}. Нажмите «Обновить» — сама скачает, поставит поверх и перезапустится. Записи и настройки сохранятся."
+                    is UpdateChecker.State.Downloading -> "Скачиваю обновление ${u.version}: ${(u.progress * 100).toInt()}%"
+                    is UpdateChecker.State.Installing -> "Устанавливаю ${u.version}. Нова закроется и откроется уже обновлённой."
                     is UpdateChecker.State.Failed -> u.message
                 },
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp),
             )
+            // Контрольная сумма сборки: меняется в каждом релизе. Именно её сверяют с SHA256SUMS.txt из релиза.
+            val code = remember { ai.nova.desktop.DesktopInstaller.codeDigest() }
+            if (code != null) {
+                Text(
+                    "Контрольная сумма сборки (SHA-256 файла ${code.second}): ${code.first}",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            if (update is UpdateChecker.State.Available) {
+                Text(
+                    "Если после установки версия наверху не изменилась — запущена другая копия Нова. " +
+                        "Откройте «Программы и компоненты», удалите старую Nova и запустите новую с ярлыка.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 12.dp)) {
                 (update as? UpdateChecker.State.Available)?.let { u ->
-                    AccentButton("Скачать ${u.version}", { openUrl(u.url) }, icon = Icons.Rounded.Download)
+                    // Один клик: скачать → сверить SHA-256 → поставить → вернуться. Ничего не нужно искать руками.
+                    AccentButton("Обновить до ${u.version}", {
+                        scope.launch {
+                            c.updates.install {
+                                runCatching { c.close() }
+                                exitProcess(0)
+                            }
+                        }
+                    }, icon = Icons.Rounded.SystemUpdate)
+                    GhostButton("Установщик", { openUrl(u.url) }, icon = Icons.Rounded.Download)
                 }
                 GhostButton("Проверить обновления", { scope.launch { c.updates.check() } }, icon = Icons.Rounded.SystemUpdate, enabled = update !is UpdateChecker.State.Checking)
                 GhostButton(

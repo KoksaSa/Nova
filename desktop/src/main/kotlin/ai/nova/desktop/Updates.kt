@@ -24,7 +24,11 @@ class UpdateChecker(private val http: HttpClient) {
         data object Idle : State
         data object Checking : State
         data object UpToDate : State
-        data class Available(val version: String, val url: String, val notes: String) : State
+        /** [digest] — SHA-256 установщика из GitHub; без него обновление не начинаем. */
+        data class Available(val version: String, val url: String, val notes: String, val digest: String? = null) : State
+        data class Downloading(val version: String, val progress: Float) : State
+        /** Установщик запущен: программа закроется, поставит обновление и откроется снова. */
+        data class Installing(val version: String) : State
         data class Failed(val message: String) : State
     }
 
@@ -43,12 +47,16 @@ class UpdateChecker(private val http: HttpClient) {
             }.bodyAsText()
             val json = NovaJson.parseToJsonElement(body).jsonObject
             val tag = json["tag_name"]?.jsonPrimitive?.contentOrNull?.removePrefix("v") ?: error("нет версии в ответе")
-            val msi = json["assets"]?.jsonArray?.map { it.jsonObject }
-                ?.firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull?.endsWith("-windows.msi") == true }
-                ?.get("browser_download_url")?.jsonPrimitive?.contentOrNull
+            val assets = json["assets"]?.jsonArray?.map { it.jsonObject }.orEmpty()
+            fun asset(suffix: String) = assets.firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull?.endsWith(suffix) == true }
+            val installer = asset("-windows-x64.msi") ?: asset("-windows.msi")
+            val msi = installer?.get("browser_download_url")?.jsonPrimitive?.contentOrNull
+            // GitHub сам считает SHA-256 каждого ассета — он и есть «отпечаток релиза».
+            val digest = installer?.get("digest")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: sumsDigest(asset("SHA256SUMS.txt")?.get("browser_download_url")?.jsonPrimitive?.contentOrNull, "-windows-x64.msi")
             val page = json["html_url"]?.jsonPrimitive?.contentOrNull ?: "https://github.com/aibro-ctrl/Nova/releases/latest"
             if (current != "dev" && newer(tag, current)) {
-                State.Available(tag, msi ?: page, json["body"]?.jsonPrimitive?.contentOrNull.orEmpty().take(600))
+                State.Available(tag, msi ?: page, json["body"]?.jsonPrimitive?.contentOrNull.orEmpty().take(600), digest)
             } else {
                 State.UpToDate
             }
@@ -58,6 +66,46 @@ class UpdateChecker(private val http: HttpClient) {
             Logger.w("Updates", "Проверка обновлений не удалась", e)
             State.Failed("Не удалось проверить: нет связи с GitHub")
         }
+    }
+
+    /**
+     * Обновление в одно нажатие: скачать установщик, сверить SHA-256, поставить поверх и вернуться.
+     * [onExit] вызывается, когда установщик уже запущен и программе пора закрыться.
+     */
+    suspend fun install(onExit: () -> Unit) {
+        val available = _state.value as? State.Available ?: return
+        if (!DesktopInstaller.isWindows()) {
+            _state.value = State.Failed("Обновление ставится в Windows-версии Нова. На других системах скачайте установщик из релиза.")
+            return
+        }
+        _state.value = State.Downloading(available.version, 0f)
+        try {
+            val file = DesktopInstaller.download(
+                available.url, available.digest.orEmpty(), available.version,
+            ) { p -> _state.value = State.Downloading(available.version, p) }
+            _state.value = State.Installing(available.version)
+            DesktopInstaller.installAndRestart(file, AppVersion.path, onExit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w("Updates", "Обновление не удалось", e)
+            _state.value = State.Failed(e.message ?: "Не удалось скачать обновление")
+        }
+    }
+
+    /** Контрольная сумма из SHA256SUMS.txt: файл со списком «сумма  имя» на все ассеты релиза. */
+    private suspend fun sumsDigest(url: String?, suffix: String): String? {
+        if (url == null) return null
+        return runCatching {
+            val text = http.get(url) {
+                header("User-Agent", "NovaAssistant")
+            }.bodyAsText()
+            text.lineSequence()
+                .map { it.trim().split(Regex("""\s+""")) }
+                .firstOrNull { it.size >= 2 && it.last().endsWith(suffix) }
+                ?.first()
+                ?.lowercase()
+        }.getOrNull()
     }
 
     companion object {

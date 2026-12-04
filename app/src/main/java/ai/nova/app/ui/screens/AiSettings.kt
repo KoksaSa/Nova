@@ -552,7 +552,12 @@ private fun OfflineModelPicker(c: AppContainer, onDismiss: () -> Unit) {
         files = kotlinx.coroutines.coroutineScope {
             val deferred = MODEL_OPTIONS.map { o ->
                 async {
-                    o.repo to runCatching { ai.nova.core.ai.LocalModels.pick(c.modelCatalog.files(o.repo)) }.getOrNull()
+                    o.repo to runCatching {
+                        ai.nova.core.ai.LocalModels.pick(
+                            c.modelCatalog.files(o.repo),
+                            ai.nova.core.ai.LocalModels.fitLimit(totalRam),
+                        )
+                    }.getOrNull()
                 }
             }
             deferred.map { it.await() }.toMap()
@@ -652,7 +657,11 @@ private fun OfflineModelPicker(c: AppContainer, onDismiss: () -> Unit) {
                                 when {
                                     preparing -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                                     file != null -> TextButton(onClick = { start(file) }) { Text("Скачать") }
-                                    else -> TextButton(onClick = { retry = null; scope.launch { c.offlineLlm.update() } }) { Text("Скачать") }
+                                    // Файла нет, потому что модель не влезает в память этого телефона:
+                                    // кнопка «Скачать» здесь только тратила бы время человека.
+                                    option.repo in suitable ->
+                                        TextButton(onClick = { retry = null; scope.launch { c.offlineLlm.update() } }) { Text("Скачать") }
+                                    else -> Unit
                                 }
                             },
                         )

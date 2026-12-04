@@ -72,19 +72,25 @@ object LocalModels {
     fun pick(files: List<ModelFile>, maxBytes: Long = PHONE_LIMIT): ModelFile? {
         if (files.isEmpty()) return null
         val fits = files.filter { it.size in 1..maxBytes }
-        if (fits.isNotEmpty()) {
-            for (q in PREFERRED) fits.firstOrNull { it.quant == q }?.let { return it }
-            return fits.first()
+        if (fits.isEmpty()) {
+            // Предлагать файл, который приложение потом откажется запускать, нельзя: человек
+            // потратит гигабайты впустую. Пусть лучше этой модели не будет в списке.
+            return null
         }
-        // Ничего не влезает — предлагаем самый маленький файл.
-        return files.filter { it.size > 0 }.minByOrNull { it.size } ?: files.first()
+        for (q in PREFERRED) fits.firstOrNull { it.quant == q }?.let { return it }
+        return fits.first()
     }
 
     /**
      * Готовые GGUF-репозитории для обновления модели в одно нажатие, от крупной к мелкой.
-     * Проверены на телефоне 8 ГБ: Gemma 3 1B отвечает верно и быстрее всех, Qwen3 1.7B и
-     * Qwen2.5 1.5B путаются в фактах, DeepSeek-R1-Distill уходит в рассуждения на английском,
-     * Qwen3.5 отвечал мусором. Крупные (3B, 4B) точнее, но на 8 ГБ ждать 20–40 секунд.
+     * Проверены на телефоне 7,6 ГБ: Gemma 3 1B отвечает верно и быстрее всех, Qwen3 1.7B и
+     * Qwen2.5 1.5B путаются в фактах, DeepSeek-R1-Distill уходит в рассуждения на английском.
+     * Крупные (3B, 4B) точнее, но на 8 ГБ ждать 20–40 секунд.
+     *
+     * Замеры кандидатов на замену 1B (тот же телефон, тот же вопрос): Qwen3.5-2B Q4_K_M — 1,28 ГБ,
+     * загрузка 3,2 с, 9,2 ток/с, память 3,16 ГБ против 2,28 ГБ у 1B: качество выше, но скорость и
+     * память хуже. Gemma 4 E2B в Q4 — 3,1 ГБ, в самом лёгком кванте 2,3 ГБ, то есть не влезает в
+     * наш предел ~1,9 ГБ. Поэтому по умолчанию остаётся 1B.
      */
     val RECOMMENDED = listOf(
         "unsloth/Qwen3-4B-Instruct-2507-GGUF",
@@ -109,6 +115,14 @@ object LocalModels {
     const val PHONE_LIMIT = 3_000_000_000L
 
     /**
+     * Предел по памяти самого телефона: приложение не запускает модель крупнее четверти ОЗУ
+     * ([ai.nova.app.llm.OfflineLlm] проверяет это же правило). Предлагать к скачиванию файл,
+     * который потом откажется работать, нельзя: человек потратит гигабайты впустую.
+     */
+    fun fitLimit(totalRamBytes: Long): Long =
+        if (totalRamBytes <= 0) PHONE_LIMIT else minOf(PHONE_LIMIT, totalRamBytes / 4)
+
+    /**
      * Ответ модели без размышлений: рассуждающие Qwen пишут их в «<think>…</think>» (иногда без закрывающего тега).
      * Пользователю нужен только ответ.
      */
@@ -120,7 +134,7 @@ object LocalModels {
         out = out.replace(Regex("""(?is)</?think\b[^>]*>"""), "")
         // Рассуждения без тегов: заголовок «Thinking Process:» и абзац под ним.
         out = out.replace(
-            Regex("""(?is)^[ \t]*(?:thinking(?:\s+process)?|reasoning|анализ|рассуждени[ея]|размышлени[ея])[ \t]*[:：].*?(?=\n[ \t]*\n|\z)"""),
+            Regex("""(?ius)^[ \t]*(?:thinking(?:\s+process)?|reasoning|анализ|рассуждени[ея]|размышлени[ея])[ \t]*[:：].*?(?=\n[ \t]*\n|\z)"""),
             "",
         )
         return dropForeignPreamble(out).trim()
@@ -148,7 +162,8 @@ object LocalModels {
         RegexOption.IGNORE_CASE,
     )
 
-    private val GREETING_WORDS = Regex("""^(?:привет|приветик|здравствуй|здравствуйте|хай|доброе\s+утро|добрый\s+день|добрый\s+вечер)\b""")
+    // Явная проверка «дальше не буква» вместо `\b`: в Java `\b` знает только латиницу.
+    private val GREETING_WORDS = Regex("""(?iu)^(?:привет|приветик|здравствуй|здравствуйте|хай|доброе\s+утро|добрый\s+день|добрый\s+вечер)(?![\p{L}\p{N}])""")
 
     private fun isGreeting(text: String): Boolean =
         GREETING_WORDS.containsMatchIn(text.trim().lowercase().replace('ё', 'е'))

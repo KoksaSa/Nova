@@ -1,6 +1,9 @@
 package ai.nova.core.assistant
 
 import ai.nova.core.TestEnv
+import ai.nova.core.ai.ChatMessage
+import ai.nova.core.ai.LocalChat
+import kotlin.test.assertFalse
 import kotlinx.coroutines.test.runTest
 import java.time.DayOfWeek
 import java.time.Instant
@@ -188,6 +191,38 @@ class DeviceCommandsTest {
         assertEquals(1, env.store.expenses.all().size)
         locked = false
         assertTrue(env.engine.handle("сколько я потратила сегодня").text.contains("500"))
+    }
+
+    /** Офлайн-модель: отвечает на всё, о чём её спросили. */
+    private class Phone(private val answer: String) : LocalChat {
+        val asked = mutableListOf<String>()
+        override val available = true
+
+        override suspend fun reply(
+            system: String,
+            history: List<ChatMessage>,
+            maxTokens: Int,
+            onChunk: ((String) -> Unit)?,
+        ): String? {
+            asked += history.lastOrNull()?.content.orEmpty()
+            return answer
+        }
+
+        override suspend fun plan(system: String, phrase: String): String? = null
+    }
+
+    @Test fun generalQuestionOnLockScreenIsAnsweredNotBlocked() = runTest {
+        val phone = Phone("Зимородок — небольшая яркая птица.")
+        val e = TestEnv(lockPolicy = { LockPolicy.SAFE }, localChat = phone).apply { settings = AssistantSettings(useAI = false) }
+        // «Кто такой зимородок» разбор понимает как поиск по записям, но это не личные данные:
+        // на блокировке отвечаем как обычно, а не просим разблокировать телефон.
+        val bird = e.engine.handle("кто такой зимородок")
+        assertFalse(bird.text.contains("Разблокируйте"), bird.text)
+        assertTrue(bird.text.contains("птица"), bird.text)
+        // Свои записи на блокировке по-прежнему закрыты и модели не отдаются.
+        val own = e.engine.handle("что я записала про маму")
+        assertTrue(own.text.contains("Разблокируйте"), own.text)
+        assertFalse(phone.asked.any { it.contains("маму") }, "личные записи ушли модели: ${phone.asked}")
     }
 
     @Test fun lockPolicyIsConfigurable() {

@@ -212,6 +212,8 @@ object SpeechText {
 
     /** Разметка из ответов AI и символы, которые синтезатор читает вслух или спотыкается: **, #, `, ссылки, эмодзи. */
     fun clean(text: String): String = text
+        // Пометки в квадратных скобках («[текст]», «[изображение: …]») — служебные, вслух не нужны.
+        .replace(Regex("""\s*\[[а-яёa-z][^\]]{2,40}]""", RegexOption.IGNORE_CASE), "")
         .replace(Regex("""\[([^\]]+)]\((?:https?://)?[^)]+\)"""), "$1")
         .replace(Regex("""https?://\S+"""), "ссылка")
         .replace(Regex("""(?m)^\s{0,3}#{1,6}\s*"""), "")
@@ -257,6 +259,21 @@ object SpeechText {
             val mm = m.groupValues[2]
             "${m.groupValues[1].trimStart('0').ifEmpty { "0" }} ${if (mm.startsWith("0")) "ноль ${mm.substring(1)}" else mm}"
         }
+        // «14 г. до н.э.» — год, а не граммы: правило ниже иначе читает «14 грамм до н.э.».
+        t = Regex("""(?<![\d,])(\d{1,4})\s?г\.\s?(?:до\s?)?н\.\s?э\.""").replace(t) { m ->
+            val before = t.substring(maxOf(0, m.range.first - 3), m.range.first).lowercase()
+            val n = m.groupValues[1].toIntOrNull()
+            val inYear = Regex("""(?:^|\s)в\s$""").containsMatchIn(before)
+            val era = if (m.value.contains("до")) "до нашей эры" else "нашей эры"
+            // «в 14 г. до н.э.» — «в четырнадцатом году до нашей эры», а не «14 грамм».
+            if (n == null) return@replace m.value
+            val year = ai.nova.core.voice.RuNumbers.ordinal(
+                n.toLong(),
+                if (inYear) ai.nova.core.voice.RuNumbers.Case.PREPOSITIONAL else ai.nova.core.voice.RuNumbers.Case.GENITIVE,
+            )
+            "$year ${if (inYear) "году" else "года"} $era"
+        }
+        t = t.replace(Regex("""(?<![\p{L}])н\.\s?э\."""), "нашей эры")
         // Сокращения после чисел: «5 км», «60 км/ч», «2 кг», «2026 г.».
         // «2026 г.» — год («в 2026 году», «2026 года»); «200 г.» — граммы.
         t = Regex("""(?<![\d,])(1[89]\d\d|20\d\d)\s?г\.""").replace(t) { m ->

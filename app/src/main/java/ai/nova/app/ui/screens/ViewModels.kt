@@ -33,6 +33,8 @@ data class HomeSummary(
 class HomeViewModel(val c: AppContainer) : ViewModel() {
     val voice = c.voice.state
     val lastReply = c.voice.lastReply
+    /** Ответ по мере генерации: чат печатает его на глазах. */
+    val draft = c.voice.draft
     val online = c.network.online
     val auth = c.auth.state
     val sync = c.syncEngine.status

@@ -2,7 +2,10 @@ package ai.nova.app.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -112,9 +115,26 @@ class MainActivity : ComponentActivity() {
     /** Уведомление со сводкой по расписанию: открыть чат, где лежит весь текст сводки. */
     private val openChatRequest = MutableStateFlow(0)
 
+    /**
+     * Только в превью-сборке: прислать реплику из терминала (`am broadcast`). Русский текст
+     * через `adb shell input text` не набирается (системный NPE), а ответы на телефоне проверять надо.
+     */
+    private val debugSay = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val text = intent?.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() } ?: return
+            ai.nova.core.util.Logger.d("Assist", "debug SAY: $text")
+            container.voice.submitText(text)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (ai.nova.app.BuildConfig.DEBUG) {
+            val filter = IntentFilter(ACTION_SAY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerReceiver(debugSay, filter, Context.RECEIVER_EXPORTED)
+            else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(debugSay, filter)
+        }
         // После пересоздания (поворот экрана) исходный intent не должен снова включать микрофон.
         if (savedInstanceState == null) handleIntent(intent)
         setContent {
@@ -156,6 +176,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (ai.nova.app.BuildConfig.DEBUG) runCatching { unregisterReceiver(debugSay) }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -210,6 +235,8 @@ class MainActivity : ComponentActivity() {
         const val ACTION_QUICK = "ai.nova.action.QUICK"
         const val ACTION_VOICE_MEMO = "ai.nova.action.VOICE_MEMO"
         const val ACTION_OPEN_CHAT = "ai.nova.action.OPEN_CHAT"
+        /** Превью-сборка: текст для ассистента из терминала (см. [debugSay]). */
+        const val ACTION_SAY = "ai.nova.debug.SAY"
         const val EXTRA_TOKEN = "ai.nova.token"
 
         /** Случайный секрет этой установки для своих уведомлений. */

@@ -104,10 +104,23 @@ class ReminderReceiver : BroadcastReceiver() {
         /** Опоздание меньше этого порога не показываем: будильники системы и так плавают на минуту. */
         private val LATE_NOTE_AFTER = Duration.ofMinutes(2)
         private const val EARLY_TOLERANCE_SECONDS = 5L
-        private val ROUTINE_LATE_LIMIT: Duration = Duration.ofHours(1)
+        private val ROUTINE_LATE_LIMIT: Duration = Duration.ofHours(3)
         /** Сколько ждём выполнения сценария. Меньше минуты не хватало: новости с контактами не успевали. */
         private const val ROUTINE_TIMEOUT_MS = 90_000L
         private const val SPEAK_TIMEOUT_MS = 30_000L
+
+        /** «45 минут», «2 часа 10 минут»: опоздание сценария человеку понятнее в часах и минутах. */
+        private fun delayText(d: Duration): String {
+            val minutes = d.toMinutes().coerceAtLeast(0)
+            val hours = minutes / 60
+            val rest = minutes % 60
+            return when {
+                hours == 0L -> RuFormat.count(minutes.toInt(), "минуту", "минуты", "минут")
+                rest == 0L -> RuFormat.count(hours.toInt(), "час", "часа", "часов")
+                else -> RuFormat.count(hours.toInt(), "час", "часа", "часов") + " " +
+                    RuFormat.count(rest.toInt(), "минуту", "минуты", "минут")
+            }
+        }
         fun notificationId(id: String) = 5000 + (id.hashCode() and 0x0fffffff) % 100000
 
         /** Android 14+ выдаёт полный экран только при разрешении USE_FULL_SCREEN_INTENT; ниже — всегда можно. */
@@ -147,8 +160,14 @@ class ReminderReceiver : BroadcastReceiver() {
             val fired = fireLock.withLock {
                 val reminder = c.store.reminders.get(id) ?: return
                 val now = Instant.now()
-                // Уже сработавшее соседом: разовое неактивно, повторяющееся перенесено на следующий раз (часы и дни вперёд).
-                if (!reminder.active || reminder.triggerAt.isAfter(now.plusSeconds(EARLY_TOLERANCE_SECONDS))) return
+                if (!reminder.active) return
+                // Будильник пришёл раньше срока (смена часового пояса, ручные часы, чужая прошивка): не теряем его,
+                // а ставим заново — иначе напоминание не сработает уже никогда.
+                if (reminder.triggerAt.isAfter(now.plusSeconds(EARLY_TOLERANCE_SECONDS))) {
+                    Logger.i(TAG, "Напоминание пришло раньше срока — переставляю: " + reminder.text.take(40))
+                    c.reminderScheduler.schedule(reminder)
+                    return
+                }
                 val late = reminder.lateBy(now)
                 // Сценарий по расписанию: не уведомление, а выполнение команд (вне блокировки — он может идти долго).
                 if (reminder.text.startsWith(Routine.SCHEDULE_PREFIX)) {
@@ -160,9 +179,10 @@ class ReminderReceiver : BroadcastReceiver() {
                         return
                     }
                     c.store.reminders.markFired(id, now)?.let { if (it.active) c.reminderScheduler.schedule(it) }
-                    // Телефон был выключен и проснулся через час — утреннее радио в полдень не нужно.
-                    if (late > ROUTINE_LATE_LIMIT) return
-                    return@withLock Fired(routine = reminder.text)
+                    // Телефон был выключен и проснулся через несколько часов — утреннее радио в полдень не нужно,
+                    // но и молчать нельзя: человек ждал сценарий и должен узнать, почему его нет.
+                    if (late > ROUTINE_LATE_LIMIT) return@withLock Fired(routine = reminder.text, skippedLate = late)
+                    return@withLock Fired(routine = reminder.text, late = late)
                 }
                 // Напоминание к сроку задачи, а задача уже выполнена или удалена — молча снимаем.
                 if (ai.nova.core.assistant.TaskReminders.obsolete(reminder.text, c.store.tasks)) {
@@ -193,12 +213,19 @@ class ReminderReceiver : BroadcastReceiver() {
                 Fired(speech = text.takeIf { shouldSpeak(context, c, s, critical) })
             }
             // Речь — уже без блокировки: иначе страховка ждала бы до 30 секунд.
-            fired.routine?.let { runRoutine(context, c, id, it) }
+            fired.routine?.let { if (fired.skippedLate != null) missedRoutine(context, c, id, it, fired.skippedLate) else runRoutine(context, c, id, it, fired.late) }
             fired.speech?.let { speakReminder(c, it) }
         }
 
         /** Что делать после блокировки: сценарий или озвучка обычного напоминания. */
-        private data class Fired(val routine: String? = null, val speech: String? = null)
+        private data class Fired(
+            val routine: String? = null,
+            val speech: String? = null,
+            /** Сценарий опоздал, но ещё в пределах разумного — об этом стоит сказать в уведомлении. */
+            val late: Duration? = null,
+            /** Сценарий безнадёжно опоздал: не выполняем, но и не молчим. */
+            val skippedLate: Duration? = null,
+        )
 
         /** Только для instrumented-тестов: перехват речи вместо реального синтезатора. */
         internal var speakOverride: (suspend (String) -> Unit)? = null
@@ -256,21 +283,38 @@ class ReminderReceiver : BroadcastReceiver() {
          * Выполняет сценарий: приветствие по имени, полный текст в историю общения, озвучка целиком
          * и уведомление, по нажатию открывающее чат. Раньше результат был только в пуше и обрезался.
          */
-        private suspend fun runRoutine(context: Context, c: AppContainer, id: String, text: String) {
+        private suspend fun runRoutine(context: Context, c: AppContainer, id: String, text: String, late: Duration? = null) {
             c.awaitReady()
             val title = text.removePrefix(Routine.SCHEDULE_PREFIX)
+            // Опоздали, но не сильно (телефон включили через полчаса): выполняем и честно говорим, что поздно.
+            val suffix = if (late != null && late > LATE_NOTE_AFTER) " · опоздала на " + delayText(late) else ""
             val reply = withTimeoutOrNull(ROUTINE_TIMEOUT_MS) { c.engine.runScheduledRoutine(text) }
             if (reply == null) {
                 // Молчать нельзя: раз напоминание сработало, человек ждёт сценарий, а не тишину.
                 SummaryDelivery.deliver(
                     context, c, notificationId(id),
-                    title = "Сценарий: $title",
+                    title = "Сценарий: $title$suffix",
                     text = "Не удалось выполнить сценарий за отведённое время. Попробуйте сказать «$title» голосом.",
                 )
                 return
             }
             val body = reply.text.substringAfter('\n', reply.text)
-            SummaryDelivery.deliver(context, c, notificationId(id), title = "Сценарий: $title", text = body)
+            SummaryDelivery.deliver(context, c, notificationId(id), title = "Сценарий: $title$suffix", text = body)
+        }
+
+        /** Сценарий сработал намного позже срока: не выполняем, но объясняем, почему его не слышно. */
+        private suspend fun missedRoutine(context: Context, c: AppContainer, id: String, text: String, late: Duration) {
+            c.awaitReady()
+            val title = text.removePrefix(Routine.SCHEDULE_PREFIX)
+            val zone = ZoneId.systemDefault()
+            val at = java.time.Instant.now().minus(late).atZone(zone).toLocalTime()
+            Logger.w(TAG, "Сценарий пропущен: опоздал на " + delayText(late))
+            SummaryDelivery.deliver(
+                context, c, notificationId(id),
+                title = "Сценарий: $title",
+                text = "Пропущен: должен был сработать в " + RuFormat.time(at) + ", а телефон проснулся через " +
+                    delayText(late) + ". Скажите «$title», чтобы выполнить сейчас.",
+            )
         }
 
         private fun show(context: Context, id: String, text: String, recurring: Boolean, critical: Boolean = false) {

@@ -75,6 +75,23 @@ class Skills(
     /** Идёт игра — реплики уходят в неё. */
     var game: Game? = null
         private set
+    /** Когда играли в последний раз: после сброса игра не идёт, но «сдаюсь» всё ещё осмысленно. */
+    private var lastGameAt: java.time.Instant = java.time.Instant.EPOCH
+
+    /**
+     * Игра была недавно. По этому признаку движок заканчивает игру по явному «сдаюсь»,
+     * даже если её состояние уже потеряно (перезапуск, сброс навыка), — иначе фразу подхватит модель
+     * и просто продолжит игру из истории разговора.
+     */
+    val playedRecently: Boolean
+        get() = game != null || Duration.between(lastGameAt, time.now()) < GAME_MEMORY
+
+    /** Игру закрыли по «сдаюсь»: больше не считаем, что игра только что шла. */
+    fun forgetGame() {
+        game = null
+        awaitGameChoice = false
+        lastGameAt = java.time.Instant.EPOCH
+    }
     private var awaitGameChoice = false
     private var awaitCity: WeatherQuery? = null
     /** «Включи музыку»: спросили, в каком приложении включить, — ждём название. */
@@ -283,6 +300,7 @@ class Skills(
             val t = SkillPhrases.norm(text)
             // Явный выход и новая игра — не ход в игре.
             Game.parseStart(t)?.takeIf { it::class != g::class }?.let { return startGame(it) }
+            lastGameAt = time.now()
             val turn = g.play(text, if (g is Game.Cities) weatherService?.let { w -> { name: String -> w.findPlace(name) != null } } else null)
             if (turn.over) game = null
             return SkillOutcome.Say(turn.text, followUp = !turn.over)
@@ -466,7 +484,7 @@ class Skills(
             val summary = (newsService)?.details(item)
             SkillOutcome.Say(NewsService.detailsText(item, summary), link = item.link)
         }
-        is SkillCommand.Fact -> fact(cmd.query, cfg)
+        is SkillCommand.Fact -> fact(cmd.query, cfg, ai)
         is SkillCommand.FindArticle -> findArticle(cmd, cfg, ai)
         is SkillCommand.ReadMessages -> readMessages(cmd.from)
         is SkillCommand.ReplyMessage -> replyMessage(cmd)
@@ -579,6 +597,7 @@ class Skills(
 
     private fun startGame(g: Game): SkillOutcome {
         game = g
+        lastGameAt = time.now()
         awaitGameChoice = false
         return SkillOutcome.Say(g.start(), followUp = true)
     }
@@ -638,12 +657,15 @@ class Skills(
 
     // ------------------------------------------------------------------ Справка
 
-    private suspend fun fact(query: String, cfg: AssistantSettings): SkillOutcome? {
+    private suspend fun fact(query: String, cfg: AssistantSettings, ai: SkillAi?): SkillOutcome? {
+        // Когда есть модель, отвечает она: статью из Википедии она получает как факт (см. Research),
+        // а вслух читаем её только без модели. Иначе на «кто такой Хорус» человек слышал
+        // «Хорус — звуковой эффект» — первый абзац статьи, найденной по слову, — а без сети
+        // вместо ответа открывался браузер с поиском.
+        if (ai != null || cfg.useAI) return null
         val wiki = wikiService
         val article = if (wiki != null) orNull { wiki.lookup(query) } else null
         if (article != null) return SkillOutcome.Say(article.extract)
-        // С AI — пусть ответит он; без AI — откроем поиск.
-        if (cfg.useAI) return null
         return SkillOutcome.Run(AssistantPlan("", listOf(AssistantAction.Device(DeviceCommand.WebSearch(query)))))
     }
 
@@ -1140,6 +1162,8 @@ class Skills(
     companion object {
         private const val TAG = "Skills"
         private val PENDING_TTL: Duration = Duration.ofMinutes(3)
+        /** Сколько после игры «сдаюсь» ещё считается отказом от игры, а не обычной фразой. */
+        private val GAME_MEMORY: Duration = Duration.ofMinutes(30)
         /** Сколько помним найденную песню, чтобы «включи в Яндексе» включило именно её. */
         private val MUSIC_MEMORY: Duration = Duration.ofMinutes(15)
         /** «Вызови скорую», «мне плохо», «нужен врач» — звоним 103. */

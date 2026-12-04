@@ -332,8 +332,9 @@ class WikiService(private val http: HttpClient) {
         if (cache.contains(key)) return cache.get(key)
         // Сначала прямое совпадение названия (с перенаправлениями), затем полнотекстовый поиск.
         val direct = extract(query.replaceFirstChar { it.uppercase() })
-        // Результат поиска берём, только если заголовок похож на вопрос: иначе прочитаем чужую статью.
-        val article = direct ?: searchTitle(query)?.takeIf { similarTitle(it, query) }?.let { extract(it) }
+        // Результат поиска берём, только если заголовок начинается с того же слова, что и вопрос:
+        // на «кто такой Хорус» поиск отдавал «Ересь Хоруса» — статью о книжной серии, а не о Хорусе.
+        val article = direct ?: bestMatch(query) { extract(it) }
         cache.put(key, article)
         return article
     }
@@ -343,7 +344,7 @@ class WikiService(private val http: HttpClient) {
         val key = query.lowercase().trim()
         if (fullCache.contains(key)) return fullCache.get(key)
         val direct = extractFull(query.replaceFirstChar { it.uppercase() })
-        val found = direct ?: searchTitle(query)?.takeIf { similarTitle(it, query) }?.let { extractFull(it) }
+        val found = direct ?: bestMatch(query) { extractFull(it) }
         fullCache.put(key, found)
         return found
     }
@@ -362,17 +363,20 @@ class WikiService(private val http: HttpClient) {
         return found
     }
 
-    private fun similarTitle(title: String, query: String): Boolean {
-        fun stems(s: String) = s.lowercase().replace('ё', 'е').split(Regex("""[^\p{L}\p{N}]+""")).filter { it.length >= 3 }.map { it.take(maxOf(3, it.length - 3)) }
-        val t = stems(title)
-        return stems(query).any { q -> t.any { it.startsWith(q) || q.startsWith(it) } }
+    /** Первая статья из поиска, название которой начинается с того же слова, что и вопрос. */
+    private suspend fun bestMatch(query: String, fetch: suspend (String) -> Article?): Article? {
+        for (title in searchTitles(query)) {
+            if (!subjectTitle(title, query)) continue
+            fetch(title)?.let { return it }
+        }
+        return null
     }
 
-    private suspend fun searchTitle(query: String): String? = searchTitleAt("ru.wikipedia.org", query)
+    private suspend fun searchTitles(query: String): List<String> = searchTitlesAt("ru.wikipedia.org", query)
 
-    private suspend fun searchTitleAt(site: String, query: String): String? {
+    private suspend fun searchTitlesAt(site: String, query: String): List<String> {
         val url = "https://$site/w/api.php?action=query&list=search&srsearch=${query.encodeURLParameter()}&srlimit=3&format=json&utf8=1"
-        return parseSearch(http.fetchText(url)).firstOrNull()
+        return parseSearch(http.fetchText(url))
     }
 
     private suspend fun extract(title: String): Article? {
@@ -399,7 +403,7 @@ class WikiService(private val http: HttpClient) {
         for (title in titles) {
             val url = "https://ru.wikibooks.org/w/index.php?title=${title.replace(' ', '_').encodeURLParameter()}&action=raw"
             val raw = runCatching { http.fetchText(url) }.getOrNull()?.takeIf { it.length > 40 } ?: continue
-            if (Regex("""(?i)^\s*#(?:перенаправление|redirect)""").containsMatchIn(raw)) continue
+            if (Regex("""(?iu)^\s*#(?:перенаправление|redirect)""").containsMatchIn(raw)) continue
             val section = recipeSection(raw) ?: raw
             val text = cleanWikitext(section).take(MAX_RECIPE)
             if (text.length < 80) continue
@@ -481,10 +485,28 @@ class WikiService(private val http: HttpClient) {
             if (page.containsKey("missing")) return null
             val title = page.text("title") ?: return null
             val text = page.text("extract")?.replace("́", "")?.let(transform)?.takeIf { it.length > 20 } ?: return null
-            // Страница-неоднозначность («Меркурий — может означать…») бесполезна для ответа.
-            if (Regex("""(?:может означать|может относиться|может иметь значения)""").containsMatchIn(text.take(200))) return null
+            // Страница-неоднозначность («Меркурий — может означать…») бесполезна для ответа: вместо
+            // определения Нова читала вслух «Хорус — многозначное слово:» и замолкала.
+            if (DISAMBIGUATION.containsMatchIn(text.take(200))) return null
+            // Текст, оборванный на двоеточии («Хорус — многозначное слово:»), — заголовок списка, а не ответ.
+            if (text.endsWith(':')) return null
             return Article(title, text, "https://ru.wikipedia.org/wiki/" + title.replace(' ', '_').encodeURLParameter())
         }
+
+        private fun stems(s: String) = s.lowercase().replace('ё', 'е').split(Regex("""[^\p{L}\p{N}]+"""))
+            .filter { it.length >= 3 }.map { it.take(maxOf(3, it.length - 3)) }
+
+        /** «Хорус» → «Хорус», но не «Ересь Хоруса»: предмет вопроса должен стоять в начале названия. */
+        fun subjectTitle(title: String, query: String): Boolean {
+            val head = stems(title).firstOrNull() ?: return false
+            return stems(query).any { head.startsWith(it) || it.startsWith(head) }
+        }
+
+        /** Начало страницы значений: «может означать», «многозначное слово», «список значений». */
+        private val DISAMBIGUATION = Regex(
+            """(?:может означать|может относиться|может иметь значения|многозначн|список значений)""",
+            RegexOption.IGNORE_CASE,
+        )
 
         /** Убирает ударения, скобки с датами и произношением, оставляет 2–3 предложения. */
         fun shorten(extract: String, maxChars: Int = 420): String {
